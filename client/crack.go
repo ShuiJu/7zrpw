@@ -1,150 +1,234 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// 7z 输出中代表「密码错误 / 无法作为压缩包打开」的标记，集中维护便于增删
-var sevenZipErrorMarkers = []string{
-	"Cannot open encrypted archive",
-	"Data Error in encrypted file",
-	"ERROR:",
-	"Can't open as archive",
-	"ERROR: Wrong password",
-	"Wrong password",
-	"Archives with Errors",
+const (
+	maxPasswordWorkers      = 16
+	passwordAttemptTimeout  = 30 * time.Second
+	progressRefreshInterval = 100 * time.Millisecond
+)
+
+// 每次程序启动时根据可用逻辑 CPU 数确定本次运行的并发数。
+var passwordWorkerCount = max(1, min(runtime.NumCPU(), maxPasswordWorkers))
+
+// archiveEncryptionInfo 是一次快速目录探测得到的加密信息。
+// 头加密时可通过列出目录快速验密；否则只测试最小的加密文件。
+type archiveEncryptionInfo struct {
+	encrypted        bool
+	headersEncrypted bool
+	testTarget       string
 }
 
-// format7zPasswordArg 格式化 7z 的密码参数，支持含空格、引号、反斜杠等特殊字符
+// format7zPasswordArg 返回 7z 的密码参数。exec.Command 会负责参数转义，不能手动添加引号。
 func format7zPasswordArg(password string) string {
-	if password == "" {
-		return "-p"
-	}
-	if strings.ContainsAny(password, " \"\\") {
-		escaped := strings.ReplaceAll(password, "\\", "\\\\")
-		escaped = strings.ReplaceAll(escaped, "\"", "\\\"")
-		return "-p\"" + escaped + "\""
-	}
 	return "-p" + password
 }
 
-/*
-*
-函数说明：测试密码
-参数：
-archivePath: 压缩文件路径
-password: 密码
-返回：是否成功
-*/
-func testPassword(archivePath, password string) bool {
-	// 构建测试命令，使用7z的t命令测试文件完整性，来判断密码是否正确
+// inspectArchiveEncryption 只读取压缩包目录，避免为了判断无密码而完整测试整个压缩包。
+func inspectArchiveEncryption(ctx context.Context, archivePath string) (archiveEncryptionInfo, error) {
 	args := []string{
-		"t",
-		format7zPasswordArg(password),
-		archivePath,
+		"l", "-slt", "-ba", "-bd", "-sccUTF-8",
+		format7zPasswordArg(""), archivePath,
+	}
+	cmd := exec.CommandContext(ctx, getSevenZipPath(), args...)
+	cmd.Env = append(os.Environ(), "LANG=C.UTF-8")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		lowerOutput := strings.ToLower(string(output))
+		if strings.Contains(lowerOutput, "wrong password") ||
+			strings.Contains(lowerOutput, "cannot open encrypted archive") {
+			return archiveEncryptionInfo{encrypted: true, headersEncrypted: true}, nil
+		}
+		return archiveEncryptionInfo{}, fmt.Errorf("读取压缩包目录失败: %w", err)
 	}
 
-	cmd := exec.Command(getSevenZipPath(), args...)
-	cmd.Env = append(os.Environ(), "LANG=C.UTF-8")
+	return parseArchiveEncryptionOutput(string(output)), nil
+}
 
-	resultChan := make(chan bool, 1)
+// parseArchiveEncryptionOutput 解析 7z l -slt 输出，并选择最小的加密文件用于验密。
+func parseArchiveEncryptionOutput(output string) archiveEncryptionInfo {
+	info := archiveEncryptionInfo{}
+	current := make(map[string]string)
+	bestSize := int64(-1)
 
-	go func() {
-		output, _ := cmd.CombinedOutput()
-		outputStr := string(output)
-
-		// 如果输出包含以下信息，说明密码正确
-		if strings.Contains(outputStr, "Everything is Ok") {
-			resultChan <- true
+	flushEntry := func() {
+		if current["Encrypted"] != "+" {
+			clear(current)
 			return
 		}
 
-		// 命中任一错误标记，说明密码错误
-		for _, marker := range sevenZipErrorMarkers {
-			if strings.Contains(outputStr, marker) {
-				resultChan <- false
+		info.encrypted = true
+		path := current["Path"]
+		if path != "" && current["Folder"] != "+" {
+			size, err := strconv.ParseInt(current["Size"], 10, 64)
+			if err != nil {
+				size = 1<<63 - 1
+			}
+			if info.testTarget == "" || size < bestSize {
+				info.testTarget = path
+				bestSize = size
+			}
+		}
+		clear(current)
+	}
+
+	normalized := strings.ReplaceAll(output, "\r\n", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
+		if strings.TrimSpace(line) == "" {
+			flushEntry()
+			continue
+		}
+		if key, value, ok := strings.Cut(line, " = "); ok {
+			current[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+	}
+	flushEntry()
+	return info
+}
+
+// testPassword 使用 7z 退出码判断密码，并允许找到密码后取消其他进程。
+func testPassword(parent context.Context, archivePath, password string, info archiveEncryptionInfo) bool {
+	ctx, cancel := context.WithTimeout(parent, passwordAttemptTimeout)
+	defer cancel()
+
+	var args []string
+	if info.headersEncrypted {
+		args = []string{
+			"l", "-slt", "-ba", "-bd", "-sccUTF-8",
+			format7zPasswordArg(password), archivePath,
+		}
+	} else {
+		args = []string{
+			"t", "-bd", "-y", "-sccUTF-8",
+			format7zPasswordArg(password), archivePath,
+		}
+		if info.testTarget != "" {
+			// -spd 禁用通配符，确保文件名中的 * 和 ? 按字面值处理。
+			args = append(args, "-spd", info.testTarget)
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, getSevenZipPath(), args...)
+	cmd.Env = append(os.Environ(), "LANG=C.UTF-8")
+	err := cmd.Run()
+	return err == nil && ctx.Err() == nil
+}
+
+type passwordAttempt struct {
+	password string
+	correct  bool
+}
+
+func passwordWorker(ctx context.Context, archivePath string, info archiveEncryptionInfo, jobs <-chan string, results chan<- passwordAttempt, wg *sync.WaitGroup) {
+	defer wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case password, ok := <-jobs:
+			if !ok {
+				return
+			}
+			result := passwordAttempt{
+				password: password,
+				correct:  testPassword(ctx, archivePath, password, info),
+			}
+			select {
+			case results <- result:
+			case <-ctx.Done():
 				return
 			}
 		}
-
-		resultChan <- true
-	}()
-
-	// 等待结果或超时
-	select {
-	case result := <-resultChan: // 获取结果
-		return result // 返回结果
-	case <-time.After(2 * time.Second):
-		// 边界：2秒内没有错误标记，说明是正确密码
-		// 确保检查大文件时，7z.exe会一直检查整个文件直至检查结束。
-		// 当大于2秒时，基本可以认为密码正确
-		if cmd.Process != nil {
-			cmd.Process.Kill() // 强制终止命令
-		}
-		return true // 返回true
 	}
 }
 
-// 函数说明：格式化进度显示
-// 参数：
-// current: 当前尝试的密码数量
-// total: 总的密码数量
-// currentPass: 当前尝试的密码
-// 返回：格式化后的进度显示字符串
+// formatProgress 格式化密码测试进度。
 func formatProgress(current, total int, currentPass string) string {
 	percent := float64(current) * 100.0 / float64(total)
-
-	// 使用已有的 decodeGBK 函数处理密码字符串
 	cleanPass := decodeGBK(currentPass)
-
-	// 先清除整行，再显示新内容
 	return fmt.Sprintf("\r%s\r正在尝试密码... %d/%d （%.1f%%） [%s]",
-		strings.Repeat(" ", 100), // 清除整行
-		current,
-		total,
-		percent,
-		cleanPass)
+		strings.Repeat(" ", 100), current, total, percent, cleanPass)
 }
 
-// 函数说明：破解压缩文件
-// 参数：
-// archivePath: 压缩文件路径
-// passwords: 密码列表
-// 返回：密码，错误信息
-func crackArchive(archivePath string, passwords []string) (string, error) {
-	startTime := time.Now() // 记录开始时间
+// crackArchive 使用受控并发测试密码。空密码优先，密码本原始顺序不变。
+func crackArchive(archivePath string, passwords []string, info archiveEncryptionInfo) (string, error) {
+	workerCount := min(passwordWorkerCount, len(passwords)+1)
+	return crackArchiveWithWorkers(archivePath, passwords, info, workerCount)
+}
 
-	// 首先尝试空密码
-	if testPassword(archivePath, "") {
-		elapsed := time.Since(startTime)
-		fmt.Printf("\n破解用时: %s\n", formatDuration(elapsed))
-		return "", nil
+func crackArchiveWithWorkers(archivePath string, passwords []string, info archiveEncryptionInfo, workerCount int) (string, error) {
+	startTime := time.Now()
+	candidates := make([]string, 0, len(passwords)+1)
+	candidates = append(candidates, "")
+	for _, password := range passwords {
+		if password != "" {
+			candidates = append(candidates, password)
+		}
 	}
 
-	// 记录已尝试的密码数量
+	workerCount = max(1, min(workerCount, runtime.NumCPU(), len(candidates)))
+	fmt.Printf("使用 %d 个 worker 并行测试密码。\n", workerCount)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	jobs := make(chan string)
+	results := make(chan passwordAttempt, workerCount)
+	var wg sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go passwordWorker(ctx, archivePath, info, jobs, results, &wg)
+	}
+
+	go func() {
+		defer close(jobs)
+		for _, password := range candidates {
+			select {
+			case jobs <- password:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
 	testedCount := 0
-
-	// 逐个尝试密码
-	for i, pass := range passwords {
+	lastProgress := time.Time{}
+	for result := range results {
 		testedCount++
-		// 显示进度条
-		fmt.Print(formatProgress(i+1, len(passwords), pass))
-
-		// 测试密码
-		if testPassword(archivePath, pass) {
+		if result.correct {
+			cancel()
 			elapsed := time.Since(startTime)
-			speed := float64(testedCount) / elapsed.Seconds()
+			speed := float64(testedCount) / max(elapsed.Seconds(), 0.001)
 			fmt.Printf("\n破解用时: %s (平均 %.1f 密码/秒)\n", formatDuration(elapsed), speed)
-			return pass, nil
+			return result.password, nil
+		}
+
+		if time.Since(lastProgress) >= progressRefreshInterval || testedCount == len(candidates) {
+			displayPassword := result.password
+			if displayPassword == "" {
+				displayPassword = "<空密码>"
+			}
+			fmt.Print(formatProgress(testedCount, len(candidates), displayPassword))
+			lastProgress = time.Now()
 		}
 	}
 
 	elapsed := time.Since(startTime)
-	speed := float64(testedCount) / elapsed.Seconds()
+	speed := float64(testedCount) / max(elapsed.Seconds(), 0.001)
 	fmt.Printf("\n破解用时: %s (平均 %.1f 密码/秒)\n", formatDuration(elapsed), speed)
 	return "", fmt.Errorf("未找到正确密码")
 }

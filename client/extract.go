@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +15,7 @@ import (
 // extractPath: 解压路径
 // password: 密码
 // isFound: 是否找到密码
-func handleExtract(archivePath string, extractPath string, password string, isFound bool) {
+func handleExtract(archivePath string, extractPath string, password string, isFound bool) bool {
 	if isFound {
 		if password == "" {
 			fmt.Println("\n文件无密码")
@@ -28,10 +29,20 @@ func handleExtract(archivePath string, extractPath string, password string, isFo
 	fmt.Println("正在解压文件...")
 	if err := extractArchive(archivePath, password, extractPath); err != nil {
 		fmt.Printf("解压失败: %v\n", err)
+		return false
 	} else {
 		fmt.Printf("\n解压成功！\n")
 		fmt.Printf("文件已保存到: %s\n", formatPath(extractPath))
 	}
+
+	if password != "" {
+		if promoted, err := promotePasswordInBooks(password); err != nil {
+			fmt.Printf("调整密码顺序失败: %v\n", err)
+		} else if promoted {
+			fmt.Println("已将成功密码在密码本中提前一位。")
+		}
+	}
+	return true
 }
 
 // 函数说明：解压函数
@@ -101,7 +112,7 @@ func extractArchive(archivePath string, password string, extractPath string) err
 // archivePath: 压缩文件路径
 // extractPath: 解压路径
 // reader: 输入读取器（用于读取含空格的密码）
-func handleCrackFailed(archivePath string, extractPath string, reader *bufio.Reader) {
+func handleCrackFailed(archivePath string, extractPath string, reader *bufio.Reader, encryptionInfo archiveEncryptionInfo) {
 	fmt.Println("\n密码破解失败！")
 
 	for {
@@ -128,8 +139,10 @@ func handleCrackFailed(archivePath string, extractPath string, reader *bufio.Rea
 			return
 		}
 
-		if testPassword(archivePath, password) {
-			handleExtract(archivePath, extractPath, password, true)
+		if testPassword(context.Background(), archivePath, password, encryptionInfo) {
+			if !handleExtract(archivePath, extractPath, password, true) {
+				return
+			}
 			//保存密码到passwd.txt文件
 			if err := savePasswordToFile(password); err != nil {
 				fmt.Printf("保存密码失败: %v\n", err)
@@ -192,6 +205,23 @@ func processArchive(archivePath string, passwords []string, passwordsInfo string
 		return
 	}
 
+	// 快速读取目录元数据。普通 ZIP/7z 无需先完整执行一次 7z t。
+	encryptionInfo, inspectErr := inspectArchiveEncryption(context.Background(), archivePath)
+	if inspectErr == nil && !encryptionInfo.encrypted {
+		fmt.Println("检测到压缩包未加密，直接解压...")
+		if err := extractArchive(archivePath, "", extractPath); err != nil {
+			fmt.Printf("解压失败: %v\n", err)
+		} else {
+			fmt.Printf("\n解压成功！\n")
+			fmt.Printf("文件已保存到: %s\n", formatPath(extractPath))
+		}
+		return
+	}
+	if inspectErr != nil {
+		fmt.Printf("快速检测加密状态失败，将使用兼容模式: %v\n", inspectErr)
+		encryptionInfo = archiveEncryptionInfo{encrypted: true}
+	}
+
 	// 需要密码的文件处理逻辑
 	if len(passwords) > 0 {
 		fmt.Println(passwordsInfo)
@@ -199,13 +229,13 @@ func processArchive(archivePath string, passwords []string, passwordsInfo string
 	fmt.Println("\n开始尝试破解...")
 
 	// 尝试使用找到的密码解压
-	if foundPassword, err := crackArchive(archivePath, passwords); err == nil {
+	if foundPassword, err := crackArchive(archivePath, passwords, encryptionInfo); err == nil {
 		handleExtract(archivePath, extractPath, foundPassword, true)
 	} else {
 		if reader != nil {
-			handleCrackFailed(archivePath, extractPath, reader)
+			handleCrackFailed(archivePath, extractPath, reader, encryptionInfo)
 		} else {
-			handleCrackFailed(archivePath, extractPath, bufio.NewReader(os.Stdin))
+			handleCrackFailed(archivePath, extractPath, bufio.NewReader(os.Stdin), encryptionInfo)
 		}
 	}
 }

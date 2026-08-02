@@ -2,15 +2,81 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // 定义文件大小阈值(10MB)
 const FILE_SIZE_THRESHOLD = 10 * 1024 * 1024
+
+type passwordFileEncoding int
+
+const (
+	passwordUTF8 passwordFileEncoding = iota
+	passwordUTF8BOM
+	passwordGBK
+)
+
+func decodePasswordFile(data []byte) (string, passwordFileEncoding, error) {
+	if bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
+		return string(data[3:]), passwordUTF8BOM, nil
+	}
+	if utf8.Valid(data) {
+		return string(data), passwordUTF8, nil
+	}
+	decoded, err := simplifiedchinese.GBK.NewDecoder().Bytes(data)
+	if err != nil {
+		return "", passwordGBK, fmt.Errorf("GBK 解码失败: %v", err)
+	}
+	return string(decoded), passwordGBK, nil
+}
+
+func encodePasswordFile(content string, encoding passwordFileEncoding) ([]byte, error) {
+	switch encoding {
+	case passwordUTF8BOM:
+		return append([]byte{0xEF, 0xBB, 0xBF}, []byte(content)...), nil
+	case passwordGBK:
+		encoded, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(content))
+		if err != nil {
+			return nil, fmt.Errorf("GBK 编码失败: %v", err)
+		}
+		return encoded, nil
+	default:
+		return []byte(content), nil
+	}
+}
+
+func passwordBookPaths() []string {
+	exePath, _ := os.Executable()
+	exeDir := filepath.Dir(exePath)
+	currentDir, _ := os.Getwd()
+	candidates := []string{
+		filepath.Join(currentDir, "passwd.txt"),
+		filepath.Join(exeDir, "passwd.txt"),
+	}
+
+	paths := make([]string, 0, len(candidates))
+	seen := make(map[string]bool)
+	for _, path := range candidates {
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			continue
+		}
+		key := strings.ToLower(filepath.Clean(absPath))
+		if !seen[key] {
+			seen[key] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
 
 // 函数说明：读取密码文件
 // 参数：
@@ -56,14 +122,17 @@ func readPasswordFile(path string) ([]string, int, error) {
 
 // scanPasswords 逐行读取密码文件，去除空白行
 func scanPasswords(path string) ([]string, error) {
-	file, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	content, _, err := decodePasswordFile(data)
+	if err != nil {
+		return nil, err
+	}
 
 	var passwords []string
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(strings.NewReader(content))
 
 	// 注意：设置更大的 buffer 以提高读取性能
 	const maxCapacity = 512 * 1024 // 512KB
@@ -85,34 +154,11 @@ func scanPasswords(path string) ([]string, error) {
 
 // 函数说明：获取所有密码
 func getAllPasswords() ([]string, string, error) {
-	// 获取可能的密码文件路径
-	exePath, _ := os.Executable()
-	exeDir := filepath.Dir(exePath)
-	currentDir, _ := os.Getwd()
+	uniquePaths := passwordBookPaths()
 
-	// 按优先级顺序存储密码文件路径
-	dictPaths := []string{
-		filepath.Join(currentDir, "passwd.txt"), // 当前目录
-		filepath.Join(exeDir, "passwd.txt"),     // 程序目录
-	}
-
-	// 对路径进行去重
-	var uniquePaths []string
-	seen := make(map[string]bool)
-
-	for _, path := range dictPaths {
-		absPath, err := filepath.Abs(path)
-		if err != nil {
-			continue
-		}
-		if !seen[absPath] {
-			seen[absPath] = true
-			uniquePaths = append(uniquePaths, path)
-		}
-	}
-
-	// 用map去重
+	// 保持密码文件原始顺序去重，确保靠前的常用密码优先尝试。
 	passwordMap := make(map[string]bool)
+	var uniquePasswords []string
 	var usedPaths []string
 	filePasswords := make(map[string]int)
 
@@ -122,9 +168,12 @@ func getAllPasswords() ([]string, string, error) {
 			if count > 0 {
 				usedPaths = append(usedPaths, path)
 				filePasswords[path] = count
-				// 添加密码到map中去重
+				// 首次出现时立即追加，不能在最后遍历顺序不稳定的 map。
 				for _, password := range passwords {
-					passwordMap[password] = true
+					if !passwordMap[password] {
+						passwordMap[password] = true
+						uniquePasswords = append(uniquePasswords, password)
+					}
 				}
 			}
 		}
@@ -133,12 +182,6 @@ func getAllPasswords() ([]string, string, error) {
 	// 如果没有找到任何密码
 	if len(passwordMap) == 0 {
 		return nil, "", fmt.Errorf("未找到密码文件或密码为空")
-	}
-
-	// 转换map为切片
-	var uniquePasswords []string
-	for pass := range passwordMap {
-		uniquePasswords = append(uniquePasswords, pass)
 	}
 
 	// 生成使用的密码文件信息
@@ -154,6 +197,113 @@ func getAllPasswords() ([]string, string, error) {
 	return uniquePasswords, usedPathsInfo, nil
 }
 
+// promotePasswordInFile 将成功密码与前一个有效密码交换，并保留原编码、换行符和末尾换行。
+func promotePasswordInFile(path, password string) (bool, bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, false, err
+	}
+	content, encoding, err := decodePasswordFile(data)
+	if err != nil {
+		return false, false, err
+	}
+
+	newline := "\n"
+	if strings.Contains(content, "\r\n") {
+		newline = "\r\n"
+	}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	hasTrailingNewline := strings.HasSuffix(normalized, "\n")
+	lines := strings.Split(normalized, "\n")
+	if hasTrailingNewline {
+		lines = lines[:len(lines)-1]
+	}
+
+	passwordIndex := -1
+	previousIndex := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == password {
+			passwordIndex = i
+			break
+		}
+		previousIndex = i
+	}
+	if passwordIndex < 0 {
+		return false, false, nil
+	}
+	if previousIndex < 0 {
+		return true, false, nil
+	}
+
+	lines[previousIndex], lines[passwordIndex] = lines[passwordIndex], lines[previousIndex]
+	updated := strings.Join(lines, newline)
+	if hasTrailingNewline {
+		updated += newline
+	}
+	encoded, err := encodePasswordFile(updated, encoding)
+	if err != nil {
+		return true, false, err
+	}
+
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		return true, false, err
+	}
+	if err := writePasswordFileAtomic(path, encoded, fileInfo.Mode()); err != nil {
+		return true, false, err
+	}
+	return true, true, nil
+}
+
+func writePasswordFileAtomic(path string, data []byte, mode os.FileMode) error {
+	tempFile, err := os.CreateTemp(filepath.Dir(path), ".passwd-*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := tempFile.Name()
+	defer os.Remove(tempPath)
+
+	if err := tempFile.Chmod(mode); err != nil {
+		tempFile.Close()
+		return err
+	}
+	if _, err := tempFile.Write(data); err != nil {
+		tempFile.Close()
+		return err
+	}
+	if err := tempFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return err
+	}
+	return nil
+}
+
+// promotePasswordInBooks 只调整优先命中的密码本，避免同时重排多份字典。
+func promotePasswordInBooks(password string) (bool, error) {
+	if password == "" {
+		return false, nil
+	}
+	for _, path := range passwordBookPaths() {
+		found, promoted, err := promotePasswordInFile(path, password)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("调整密码顺序失败 (%s): %v", path, err)
+		}
+		if found {
+			return promoted, nil
+		}
+	}
+	return false, nil
+}
+
 // 函数说明：保存密码到passwd.txt文件
 // 参数：
 // password: 密码
@@ -167,17 +317,32 @@ func savePasswordToFile(password string) error {
 
 	// 构建密码文件路径
 	passwdPath := filepath.Join(filepath.Dir(exePath), "passwd.txt")
+	return savePasswordToPath(passwdPath, password)
+}
 
-	// 检查密码是否已存在
-	content, err := os.ReadFile(passwdPath)
+func savePasswordToPath(passwdPath, password string) error {
+	// 检查密码是否已存在，并保留原密码本编码。
+	data, err := os.ReadFile(passwdPath)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("读取密码文件失败: %v", err)
 	}
+	content := ""
+	encoding := passwordUTF8
+	mode := os.FileMode(0644)
+	if err == nil {
+		content, encoding, err = decodePasswordFile(data)
+		if err != nil {
+			return err
+		}
+		if fileInfo, statErr := os.Stat(passwdPath); statErr == nil {
+			mode = fileInfo.Mode()
+		}
+	}
 
 	// 如果文件存在，检查密码是否已在文件中（按行精确匹配）
-	if err == nil {
+	if content != "" {
 		// 将内容分割成行
-		lines := strings.Split(string(content), "\n")
+		lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 		for _, line := range lines {
 			// 去除每行前后的空白字符
 			trimmedLine := strings.TrimSpace(line)
@@ -188,24 +353,20 @@ func savePasswordToFile(password string) error {
 		}
 	}
 
-	// 以追加模式打开文件
-	f, err := os.OpenFile(passwdPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	newline := "\n"
+	if strings.Contains(content, "\r\n") {
+		newline = "\r\n"
+	}
+	if content != "" && !strings.HasSuffix(content, "\n") && !strings.HasSuffix(content, "\r") {
+		content += newline
+	}
+	content += password + newline
+	encoded, err := encodePasswordFile(content, encoding)
 	if err != nil {
-		return fmt.Errorf("打开密码文件失败: %v", err)
+		return err
 	}
-	defer f.Close()
-
-	// 如果文件不为空且最后一个字符不是换行符，先写入换行符
-	if len(content) > 0 && !strings.HasSuffix(string(content), "\n") {
-		if _, err := f.WriteString("\n"); err != nil {
-			return fmt.Errorf("写入换行符失败: %v", err)
-		}
-	}
-
-	// 只追加新密码
-	if _, err := f.WriteString(password + "\n"); err != nil {
+	if err := writePasswordFileAtomic(passwdPath, encoded, mode); err != nil {
 		return fmt.Errorf("写入密码失败: %v", err)
 	}
-
 	return nil
 }
