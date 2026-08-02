@@ -152,28 +152,104 @@ func scanPasswords(path string) ([]string, error) {
 	return passwords, nil
 }
 
+// deduplicatePasswordFile removes duplicate passwords from one password book and
+// passwords already kept by earlier books. The first occurrence keeps its
+// original line, encoding, newline style, and relative order. Any change is
+// written atomically before the in-memory list is returned.
+func deduplicatePasswordFile(path string, alreadySeen map[string]struct{}) ([]string, int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	content, encoding, err := decodePasswordFile(data)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	newline := "\n"
+	if strings.Contains(content, "\r\n") {
+		newline = "\r\n"
+	}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	hasTrailingNewline := strings.HasSuffix(normalized, "\n")
+	lines := strings.Split(normalized, "\n")
+	if hasTrailingNewline {
+		lines = lines[:len(lines)-1]
+	}
+
+	localSeen := make(map[string]struct{})
+	passwords := make([]string, 0, len(lines))
+	keptLines := make([]string, 0, len(lines))
+	removed := 0
+	for _, line := range lines {
+		password := strings.TrimSpace(line)
+		if password == "" {
+			keptLines = append(keptLines, line)
+			continue
+		}
+		if _, exists := alreadySeen[password]; exists {
+			removed++
+			continue
+		}
+		if _, exists := localSeen[password]; exists {
+			removed++
+			continue
+		}
+		localSeen[password] = struct{}{}
+		passwords = append(passwords, password)
+		keptLines = append(keptLines, line)
+	}
+
+	if removed == 0 {
+		return passwords, 0, nil
+	}
+	updated := strings.Join(keptLines, newline)
+	if hasTrailingNewline {
+		updated += newline
+	}
+	encoded, err := encodePasswordFile(updated, encoding)
+	if err != nil {
+		return nil, 0, err
+	}
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := writePasswordFileAtomic(path, encoded, fileInfo.Mode()); err != nil {
+		return nil, 0, err
+	}
+	return passwords, removed, nil
+}
+
 // 函数说明：获取所有密码
 func getAllPasswords() ([]string, string, error) {
 	uniquePaths := passwordBookPaths()
 
-	// 保持密码文件原始顺序去重，确保靠前的常用密码优先尝试。
-	passwordMap := make(map[string]bool)
+	// 保持密码文件原始顺序去重，并把结果写回文件，确保后续启动使用同一顺序。
+	passwordMap := make(map[string]struct{})
 	var uniquePasswords []string
 	var usedPaths []string
 	filePasswords := make(map[string]int)
+	fileDuplicates := make(map[string]int)
 
 	// 读取所有密码文件
 	for _, path := range uniquePaths {
-		if passwords, count, err := readPasswordFile(path); err == nil {
-			if count > 0 {
-				usedPaths = append(usedPaths, path)
-				filePasswords[path] = count
-				// 首次出现时立即追加，不能在最后遍历顺序不稳定的 map。
-				for _, password := range passwords {
-					if !passwordMap[password] {
-						passwordMap[password] = true
-						uniquePasswords = append(uniquePasswords, password)
-					}
+		passwords, removed, err := deduplicatePasswordFile(path, passwordMap)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, "", fmt.Errorf("读取并保存去重密码文件失败 (%s): %v", path, err)
+		}
+		if len(passwords) > 0 {
+			usedPaths = append(usedPaths, path)
+			filePasswords[path] = len(passwords)
+			fileDuplicates[path] = removed
+			// 首次出现时立即追加，不能在最后遍历顺序不稳定的 map。
+			for _, password := range passwords {
+				if _, exists := passwordMap[password]; !exists {
+					passwordMap[password] = struct{}{}
+					uniquePasswords = append(uniquePasswords, password)
 				}
 			}
 		}
@@ -189,7 +265,11 @@ func getAllPasswords() ([]string, string, error) {
 	if len(usedPaths) > 0 {
 		usedPathsInfo = "使用的密码文件:\n"
 		for i, path := range usedPaths {
-			usedPathsInfo += fmt.Sprintf("%d. %s (包含 %d 个密码)\n", i+1, path, filePasswords[path])
+			if fileDuplicates[path] > 0 {
+				usedPathsInfo += fmt.Sprintf("%d. %s (包含 %d 个密码，已删除并保存 %d 个重复项)\n", i+1, path, filePasswords[path], fileDuplicates[path])
+			} else {
+				usedPathsInfo += fmt.Sprintf("%d. %s (包含 %d 个密码)\n", i+1, path, filePasswords[path])
+			}
 		}
 		usedPathsInfo += fmt.Sprintf("\n去重后共 %d 个密码", len(uniquePasswords))
 	}
