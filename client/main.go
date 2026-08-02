@@ -18,9 +18,6 @@ var VERSION = "dev"
 
 // 主函数
 func main() {
-	// 启动异步更新检查
-	asyncCheckUpdate()
-
 	// 立即显示主界面
 	clearScreen()
 
