@@ -13,13 +13,16 @@ import (
 )
 
 const (
-	maxPasswordWorkers      = 16
 	passwordAttemptTimeout  = 30 * time.Second
 	progressRefreshInterval = 100 * time.Millisecond
 )
 
 // 每次程序启动时根据可用逻辑 CPU 数确定本次运行的并发数。
-var passwordWorkerCount = max(1, min(runtime.NumCPU(), maxPasswordWorkers))
+var passwordWorkerCount = max(1, runtime.NumCPU())
+
+func selectPasswordWorkerCount(cpuCount, candidateCount int) int {
+	return max(1, min(max(1, cpuCount), max(1, candidateCount)))
+}
 
 // archiveEncryptionInfo 是一次快速目录探测得到的加密信息。
 // 头加密时可通过列出目录快速验密；否则只测试最小的加密文件。
@@ -162,7 +165,7 @@ func formatProgress(current, total int, currentPass string) string {
 
 // crackArchive 使用受控并发测试密码。空密码优先，密码本原始顺序不变。
 func crackArchive(archivePath string, passwords []string, info archiveEncryptionInfo) (string, error) {
-	workerCount := min(passwordWorkerCount, len(passwords)+1)
+	workerCount := selectPasswordWorkerCount(passwordWorkerCount, len(passwords)+1)
 	return crackArchiveWithWorkers(archivePath, passwords, info, workerCount)
 }
 
@@ -176,7 +179,7 @@ func crackArchiveWithWorkers(archivePath string, passwords []string, info archiv
 		}
 	}
 
-	workerCount = max(1, min(workerCount, runtime.NumCPU(), len(candidates)))
+	workerCount = selectPasswordWorkerCount(workerCount, len(candidates))
 	fmt.Printf("使用 %d 个 worker 并行测试密码。\n", workerCount)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

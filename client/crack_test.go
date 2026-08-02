@@ -34,6 +34,24 @@ func TestFormat7zPasswordArgPreservesUnicodeAndSpecialCharacters(t *testing.T) {
 	}
 }
 
+func TestPasswordWorkerCountScalesBeyond16(t *testing.T) {
+	tests := []struct {
+		cpus       int
+		candidates int
+		want       int
+	}{
+		{cpus: 32, candidates: 1000, want: 32},
+		{cpus: 64, candidates: 1000, want: 64},
+		{cpus: 128, candidates: 20, want: 20},
+		{cpus: 0, candidates: 0, want: 1},
+	}
+	for _, tc := range tests {
+		if got := selectPasswordWorkerCount(tc.cpus, tc.candidates); got != tc.want {
+			t.Errorf("selectPasswordWorkerCount(%d, %d) = %d, want %d", tc.cpus, tc.candidates, got, tc.want)
+		}
+	}
+}
+
 func createEncryptedTestArchive(t testing.TB, password string) string {
 	t.Helper()
 	dir := t.TempDir()
