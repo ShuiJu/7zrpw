@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,6 +20,18 @@ const (
 
 // 每次程序启动时根据可用逻辑 CPU 数确定本次运行的并发数。
 var passwordWorkerCount = max(1, runtime.NumCPU())
+
+var (
+	sevenZipEnvOnce sync.Once
+	sevenZipEnvVal  []string
+)
+
+func getSevenZipEnv() []string {
+	sevenZipEnvOnce.Do(func() {
+		sevenZipEnvVal = append(os.Environ(), "LANG=C.UTF-8")
+	})
+	return sevenZipEnvVal
+}
 
 func selectPasswordWorkerCount(cpuCount, candidateCount int) int {
 	return max(1, min(max(1, cpuCount), max(1, candidateCount)))
@@ -44,7 +57,7 @@ func inspectArchiveEncryption(ctx context.Context, archivePath string) (archiveE
 		format7zPasswordArg(""), archivePath,
 	}
 	cmd := exec.CommandContext(ctx, getSevenZipPath(), args...)
-	cmd.Env = append(os.Environ(), "LANG=C.UTF-8")
+	cmd.Env = getSevenZipEnv()
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		lowerOutput := strings.ToLower(string(output))
@@ -122,45 +135,123 @@ func testPassword(parent context.Context, archivePath, password string, info arc
 	}
 
 	cmd := exec.CommandContext(ctx, getSevenZipPath(), args...)
-	cmd.Env = append(os.Environ(), "LANG=C.UTF-8")
+	cmd.Env = getSevenZipEnv()
 	err := cmd.Run()
 	return err == nil && ctx.Err() == nil
 }
 
-type passwordAttempt struct {
-	password string
-	correct  bool
+// nativeFastEngine encapsulates a native, zero-subprocess archive password verifier.
+type nativeFastEngine struct {
+	name      string
+	batchSize int
+	testBatch func(ctx context.Context, archivePath string, info archiveEncryptionInfo, candidates []string, scratch *[]byte) (int, bool)
 }
 
-func passwordWorker(ctx context.Context, archivePath string, info archiveEncryptionInfo, jobs <-chan string, results chan<- passwordAttempt, wg *sync.WaitGroup) {
-	defer wg.Done()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case password, ok := <-jobs:
-			if !ok {
-				return
+func openNativeFastEngine(archivePath string) *nativeFastEngine {
+	// Peek first 8 bytes to pick the right parser with minimal I/O
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return nil
+	}
+	var magic [8]byte
+	n, _ := f.Read(magic[:])
+	f.Close()
+	if n < 4 {
+		return nil
+	}
+
+	// 1. 7z signature: 37 7A BC AF 27 1C
+	if n >= 6 && magic[0] == '7' && magic[1] == 'z' && magic[2] == 0xBC && magic[3] == 0xAF && magic[4] == 0x27 && magic[5] == 0x1C {
+		if f7, err := parseFast7z(archivePath); err == nil {
+			backend := detectedCPU.sha256BackendName()
+			if detectedCPU.hasSHANI && !detectedCPU.hasAVX512F {
+				backend = "SHA-NI 2-way"
 			}
-			result := passwordAttempt{
-				password: password,
-				correct:  testPassword(ctx, archivePath, password, info),
-			}
-			select {
-			case results <- result:
-			case <-ctx.Done():
-				return
+			batch := 32
+			return &nativeFastEngine{
+				name:      fmt.Sprintf("7z 原生引擎 (%s)", backend),
+				batchSize: batch,
+				testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, _ *[]byte) (int, bool) {
+					return f7.testBatchCPU(ctx, path, info, cands)
+				},
 			}
 		}
 	}
+
+	// 2. ZIP signature: PK\x03\x04 (or SFX/prepended data checked below)
+	if magic[0] == 'P' && magic[1] == 'K' {
+		if fz, err := parseFastZip(archivePath); err == nil {
+			if fz.isAES {
+				return &nativeFastEngine{
+					name:      fmt.Sprintf("ZIP-AES 原生引擎 (%s)", detectedCPU.sha1BackendName()),
+					batchSize: 128,
+					testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, _ *[]byte) (int, bool) {
+						return fz.testZipAESBatch(ctx, path, info, cands)
+					},
+				}
+			}
+			return &nativeFastEngine{
+				name:      "ZIP-ZipCrypto 原生引擎",
+				batchSize: 2048,
+				testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, scratch *[]byte) (int, bool) {
+					return fz.testZipCryptoBatch(ctx, path, info, cands, scratch)
+				},
+			}
+		}
+	}
+
+	// 3. RAR5 signature: Rar!\x1a\x07\x01\x00
+	if n >= 8 && magic == rar5Signature {
+		if fr5, err := parseFastRAR5(archivePath); err == nil {
+			backend := detectedCPU.sha256BackendName()
+			if detectedCPU.hasSHANI && !detectedCPU.hasAVX512F {
+				backend = "SHA-NI 2-way"
+			}
+			return &nativeFastEngine{
+				name:      fmt.Sprintf("RAR5 原生引擎 (%s)", backend),
+				batchSize: 32,
+				testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, _ *[]byte) (int, bool) {
+					return fr5.testBatchCPU(ctx, path, info, cands)
+				},
+			}
+		}
+	}
+
+	// 4. RAR3 signature: Rar!\x1a\x07\x00
+	if n >= 7 && magic[0] == 0x52 && magic[1] == 0x61 && magic[2] == 0x72 && magic[3] == 0x21 && magic[4] == 0x1A && magic[5] == 0x07 && magic[6] == 0x00 {
+		if fr3, err := parseFastRAR3(archivePath); err == nil {
+			return &nativeFastEngine{
+				name:      "RAR3 原生引擎",
+				batchSize: 16,
+				testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, _ *[]byte) (int, bool) {
+					return fr3.testBatchCPU(ctx, path, info, cands)
+				},
+			}
+		}
+	}
+
+	return nil
 }
 
 // formatProgress 格式化密码测试进度。
+var progressClearSpaces = strings.Repeat(" ", 100)
+
+func truncateDisplayRunes(s string, maxRunes int) string {
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i] + "..."
+		}
+		count++
+	}
+	return s
+}
+
 func formatProgress(current, total int, currentPass string) string {
 	percent := float64(current) * 100.0 / float64(total)
-	cleanPass := decodeGBK(currentPass)
+	cleanPass := truncateDisplayRunes(decodeGBK(currentPass), 40)
 	return fmt.Sprintf("\r%s\r正在尝试密码... %d/%d （%.1f%%） [%s]",
-		strings.Repeat(" ", 100), current, total, percent, cleanPass)
+		progressClearSpaces, current, total, percent, cleanPass)
 }
 
 // crackArchive 使用受控并发测试密码。空密码优先，密码本原始顺序不变。
@@ -178,60 +269,139 @@ func crackArchiveWithWorkers(archivePath string, passwords []string, info archiv
 			candidates = append(candidates, password)
 		}
 	}
+	total := len(candidates)
+	workerCount = selectPasswordWorkerCount(workerCount, total)
 
-	workerCount = selectPasswordWorkerCount(workerCount, len(candidates))
-	fmt.Printf("使用 %d 个 worker 并行测试密码。\n", workerCount)
+	engine := openNativeFastEngine(archivePath)
+	batchSize := 1
+	if engine != nil {
+		// Scale batch size down for small dictionaries so all workers stay busy
+		batchSize = engine.batchSize
+		maxBalanced := max(1, total/(workerCount*4))
+		if batchSize > maxBalanced {
+			batchSize = maxBalanced
+		}
+		fmt.Printf("使用 %d 个 worker 并行测试密码 [%s]。\n", workerCount, engine.name)
+	} else {
+		fmt.Printf("使用 %d 个 worker 并行测试密码 [7z 兼容模式]。\n", workerCount)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	jobs := make(chan string)
-	results := make(chan passwordAttempt, workerCount)
+	var nextIdx atomic.Int64
+	var testedCount atomic.Int64
+	var lastTestedIdx atomic.Int64
+	lastTestedIdx.Store(-1)
+
+	foundCh := make(chan string, 1)
+
 	var wg sync.WaitGroup
-	for i := 0; i < workerCount; i++ {
+	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
-		go passwordWorker(ctx, archivePath, info, jobs, results, &wg)
+		go func() {
+			defer wg.Done()
+			var scratch []byte
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				start := int(nextIdx.Add(int64(batchSize)) - int64(batchSize))
+				if start >= total {
+					return
+				}
+				end := start + batchSize
+				if end > total {
+					end = total
+				}
+				chunk := candidates[start:end]
+
+				if engine != nil {
+					if relIdx, ok := engine.testBatch(ctx, archivePath, info, chunk, &scratch); ok {
+						testedCount.Add(int64(relIdx + 1))
+						lastTestedIdx.Store(int64(start + relIdx))
+						select {
+						case foundCh <- chunk[relIdx]:
+						default:
+						}
+						cancel()
+						return
+					}
+					testedCount.Add(int64(len(chunk)))
+					lastTestedIdx.Store(int64(end - 1))
+				} else {
+					for i, pw := range chunk {
+						if ctx.Err() != nil {
+							return
+						}
+						ok := testPassword(ctx, archivePath, pw, info)
+						testedCount.Add(1)
+						lastTestedIdx.Store(int64(start + i))
+						if ok {
+							select {
+							case foundCh <- pw:
+							default:
+							}
+							cancel()
+							return
+						}
+					}
+				}
+			}
+		}()
 	}
 
-	go func() {
-		defer close(jobs)
-		for _, password := range candidates {
-			select {
-			case jobs <- password:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-
+	doneCh := make(chan struct{})
 	go func() {
 		wg.Wait()
-		close(results)
+		close(doneCh)
 	}()
 
-	testedCount := 0
-	lastProgress := time.Time{}
-	for result := range results {
-		testedCount++
-		if result.correct {
-			cancel()
-			elapsed := time.Since(startTime)
-			speed := float64(testedCount) / max(elapsed.Seconds(), 0.001)
-			fmt.Printf("\n破解用时: %s (平均 %.1f 密码/秒)\n", formatDuration(elapsed), speed)
-			return result.password, nil
-		}
+	ticker := time.NewTicker(progressRefreshInterval)
+	defer ticker.Stop()
 
-		if time.Since(lastProgress) >= progressRefreshInterval || testedCount == len(candidates) {
-			displayPassword := result.password
-			if displayPassword == "" {
-				displayPassword = "<空密码>"
-			}
-			fmt.Print(formatProgress(testedCount, len(candidates), displayPassword))
-			lastProgress = time.Now()
+	printProgress := func() {
+		cur := int(testedCount.Load())
+		idx := int(lastTestedIdx.Load())
+		if cur == 0 || idx < 0 || idx >= total {
+			return
 		}
+		displayPassword := candidates[idx]
+		if displayPassword == "" {
+			displayPassword = "<空密码>"
+		}
+		fmt.Print(formatProgress(cur, total, displayPassword))
 	}
 
-	elapsed := time.Since(startTime)
-	speed := float64(testedCount) / max(elapsed.Seconds(), 0.001)
-	fmt.Printf("\n破解用时: %s (平均 %.1f 密码/秒)\n", formatDuration(elapsed), speed)
-	return "", fmt.Errorf("未找到正确密码")
+	for {
+		select {
+		case found := <-foundCh:
+			cancel()
+			<-doneCh
+			elapsed := time.Since(startTime)
+			tested := int(testedCount.Load())
+			speed := float64(tested) / max(elapsed.Seconds(), 0.0001)
+			fmt.Printf("\n破解用时: %s (平均 %.1f 密码/秒)\n", formatDuration(elapsed), speed)
+			return found, nil
+
+		case <-doneCh:
+			select {
+			case found := <-foundCh:
+				elapsed := time.Since(startTime)
+				tested := int(testedCount.Load())
+				speed := float64(tested) / max(elapsed.Seconds(), 0.0001)
+				fmt.Printf("\n破解用时: %s (平均 %.1f 密码/秒)\n", formatDuration(elapsed), speed)
+				return found, nil
+			default:
+			}
+			elapsed := time.Since(startTime)
+			tested := int(testedCount.Load())
+			speed := float64(tested) / max(elapsed.Seconds(), 0.0001)
+			fmt.Printf("\n破解用时: %s (平均 %.1f 密码/秒)\n", formatDuration(elapsed), speed)
+			return "", fmt.Errorf("未找到正确密码")
+
+		case <-ticker.C:
+			printProgress()
+		}
+	}
 }

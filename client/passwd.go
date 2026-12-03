@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"os"
@@ -131,22 +130,21 @@ func scanPasswords(path string) ([]string, error) {
 		return nil, err
 	}
 
-	var passwords []string
-	scanner := bufio.NewScanner(strings.NewReader(content))
-
-	// 注意：设置更大的 buffer 以提高读取性能
-	const maxCapacity = 512 * 1024 // 512KB
-	buf := make([]byte, maxCapacity)
-	scanner.Buffer(buf, maxCapacity)
-
-	for scanner.Scan() {
-		if password := strings.TrimSpace(scanner.Text()); password != "" {
+	lineCount := strings.Count(content, "\n") + 1
+	passwords := make([]string, 0, lineCount)
+	rest := content
+	for len(rest) > 0 {
+		var line string
+		if idx := strings.IndexByte(rest, '\n'); idx >= 0 {
+			line = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			line = rest
+			rest = ""
+		}
+		if password := strings.TrimSpace(line); password != "" {
 			passwords = append(passwords, password)
 		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("读取文件失败: %v", err)
 	}
 
 	return passwords, nil
@@ -167,37 +165,72 @@ func deduplicatePasswordFile(path string, alreadySeen map[string]struct{}) ([]st
 	}
 
 	newline := "\n"
-	if strings.Contains(content, "\r\n") {
+	hasCRLF := strings.Contains(content, "\r\n")
+	if hasCRLF {
 		newline = "\r\n"
 	}
-	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized := content
+	if hasCRLF {
+		normalized = strings.ReplaceAll(content, "\r\n", "\n")
+	}
 	hasTrailingNewline := strings.HasSuffix(normalized, "\n")
-	lines := strings.Split(normalized, "\n")
 	if hasTrailingNewline {
-		lines = lines[:len(lines)-1]
+		normalized = normalized[:len(normalized)-1]
 	}
 
-	localSeen := make(map[string]struct{})
-	passwords := make([]string, 0, len(lines))
-	keptLines := make([]string, 0, len(lines))
+	estLines := strings.Count(normalized, "\n") + 1
+	localSeen := make(map[string]struct{}, estLines)
+	passwords := make([]string, 0, estLines)
+	var keptLines []string
 	removed := 0
-	for _, line := range lines {
+
+	// Single pass: only allocate keptLines when a duplicate is actually encountered.
+	rest := normalized
+	lineIdx := 0
+	for {
+		var line string
+		idx := strings.IndexByte(rest, '\n')
+		if idx >= 0 {
+			line = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			line = rest
+			rest = ""
+		}
+
 		password := strings.TrimSpace(line)
-		if password == "" {
+		isDup := false
+		if password != "" {
+			if _, exists := alreadySeen[password]; exists {
+				isDup = true
+			} else if _, exists := localSeen[password]; exists {
+				isDup = true
+			} else {
+				localSeen[password] = struct{}{}
+				passwords = append(passwords, password)
+			}
+		}
+
+		if isDup {
+			if removed == 0 {
+				// First duplicate found: retroactively capture kept lines before lineIdx
+				keptLines = make([]string, 0, estLines)
+				prev := normalized
+				for k := 0; k < lineIdx; k++ {
+					ni := strings.IndexByte(prev, '\n')
+					keptLines = append(keptLines, prev[:ni])
+					prev = prev[ni+1:]
+				}
+			}
+			removed++
+		} else if removed > 0 {
 			keptLines = append(keptLines, line)
-			continue
 		}
-		if _, exists := alreadySeen[password]; exists {
-			removed++
-			continue
+
+		lineIdx++
+		if idx < 0 {
+			break
 		}
-		if _, exists := localSeen[password]; exists {
-			removed++
-			continue
-		}
-		localSeen[password] = struct{}{}
-		passwords = append(passwords, password)
-		keptLines = append(keptLines, line)
 	}
 
 	if removed == 0 {
