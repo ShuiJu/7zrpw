@@ -148,6 +148,11 @@ func getFileType(path string) int {
 		return TYPE_XZ
 	}
 
+	// 5. 兜底检测图种/视频种等前置伪装的 ZIP 压缩包（无需改后缀即可识别）
+	if isPolyglotZipFile(path) {
+		return TYPE_ZIP
+	}
+
 	return -1
 }
 

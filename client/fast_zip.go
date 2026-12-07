@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha1"
-	"encoding/binary"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -55,197 +54,28 @@ type zipAESTarget struct {
 
 type fastZipArchive struct {
 	isAES        bool
+	isPolyglot   bool
+	baseOffset   int64
 	aesTarget    zipAESTarget
 	cryptoChecks []zipCryptoEntry
 }
 
 func parseFastZip(archivePath string) (*fastZipArchive, error) {
-	f, err := os.Open(archivePath)
+	c, err := parseZipContainer(archivePath)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 
-	stat, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	fileSize := stat.Size()
-	if fileSize < 22 {
-		return nil, fmt.Errorf("file too small for ZIP")
-	}
-
-	// Search backwards for EOCD (up to 65557 bytes)
-	searchLen := int64(65557)
-	if fileSize < searchLen {
-		searchLen = fileSize
-	}
-	tail := make([]byte, searchLen)
-	if _, err := f.ReadAt(tail, fileSize-searchLen); err != nil {
-		return nil, err
-	}
-
-	eocdIdx := -1
-	for i := len(tail) - 22; i >= 0; i-- {
-		if binary.LittleEndian.Uint32(tail[i:i+4]) == zipEOCDSig {
-			commentLen := int(binary.LittleEndian.Uint16(tail[i+20 : i+22]))
-			if i+22+commentLen == len(tail) {
-				eocdIdx = i
-				break
-			}
-		}
-	}
-	if eocdIdx < 0 {
-		return nil, fmt.Errorf("EOCD not found")
-	}
-
-	eocdOff := fileSize - searchLen + int64(eocdIdx)
-	eocd := tail[eocdIdx:]
-	diskNum := binary.LittleEndian.Uint16(eocd[4:6])
-	cdDisk := binary.LittleEndian.Uint16(eocd[6:8])
-	cdEntries := uint64(binary.LittleEndian.Uint16(eocd[10:12]))
-	cdSize := uint64(binary.LittleEndian.Uint32(eocd[12:16]))
-	cdOffset := uint64(binary.LittleEndian.Uint32(eocd[16:20]))
-
-	// Handle ZIP64 EOCD if needed
-	if diskNum == 0xFFFF || cdDisk == 0xFFFF || cdEntries == 0xFFFF || cdSize == 0xFFFFFFFF || cdOffset == 0xFFFFFFFF {
-		if eocdOff < 20 {
-			return nil, fmt.Errorf("invalid ZIP64 locator offset")
-		}
-		var loc [20]byte
-		if _, err := f.ReadAt(loc[:], eocdOff-20); err != nil {
-			return nil, err
-		}
-		if binary.LittleEndian.Uint32(loc[0:4]) != zip64EOCDLocatorSig {
-			return nil, fmt.Errorf("ZIP64 locator signature mismatch")
-		}
-		if binary.LittleEndian.Uint32(loc[4:8]) != 0 || binary.LittleEndian.Uint32(loc[16:20]) > 1 {
-			return nil, fmt.Errorf("multi-volume ZIP64 unsupported natively")
-		}
-		z64Off := int64(binary.LittleEndian.Uint64(loc[8:16]))
-		var z64 [56]byte
-		if _, err := f.ReadAt(z64[:], z64Off); err != nil {
-			return nil, err
-		}
-		if binary.LittleEndian.Uint32(z64[0:4]) != zip64EOCDSig {
-			return nil, fmt.Errorf("ZIP64 EOCD signature mismatch")
-		}
-		if binary.LittleEndian.Uint32(z64[16:20]) != 0 || binary.LittleEndian.Uint32(z64[20:24]) != 0 {
-			return nil, fmt.Errorf("multi-volume ZIP64 unsupported natively")
-		}
-		cdEntries = binary.LittleEndian.Uint64(z64[32:40])
-		cdSize = binary.LittleEndian.Uint64(z64[40:48])
-		cdOffset = binary.LittleEndian.Uint64(z64[48:56])
-	} else if diskNum != 0 || cdDisk != 0 {
-		return nil, fmt.Errorf("multi-volume ZIP unsupported natively")
-	}
-
-	if cdSize == 0 || cdSize > 64*1024*1024 || int64(cdOffset+cdSize) > fileSize {
-		return nil, fmt.Errorf("central directory out of bounds")
-	}
-
-	cdBuf := make([]byte, cdSize)
-	if _, err := f.ReadAt(cdBuf, int64(cdOffset)); err != nil {
-		return nil, err
-	}
-
-	type rawEntry struct {
-		flags       uint16
-		method      uint16
-		modTime     uint16
-		crc32       uint32
-		compSize    uint64
-		uncompSize  uint64
-		localOffset uint64
-		aesStrength byte
-		isAES       bool
-	}
-
-	var encryptedEntries []rawEntry
-	pos := 0
-	for uint64(len(encryptedEntries)) < cdEntries && pos+46 <= len(cdBuf) {
-		if binary.LittleEndian.Uint32(cdBuf[pos:pos+4]) != zipCentralDirHeaderSig {
-			break
-		}
-		flags := binary.LittleEndian.Uint16(cdBuf[pos+8 : pos+10])
-		method := binary.LittleEndian.Uint16(cdBuf[pos+10 : pos+12])
-		modTime := binary.LittleEndian.Uint16(cdBuf[pos+12 : pos+14])
-		entryCRC := binary.LittleEndian.Uint32(cdBuf[pos+16 : pos+20])
-		compSize := uint64(binary.LittleEndian.Uint32(cdBuf[pos+20 : pos+24]))
-		uncompSize := uint64(binary.LittleEndian.Uint32(cdBuf[pos+24 : pos+28]))
-		nameLen := int(binary.LittleEndian.Uint16(cdBuf[pos+28 : pos+30]))
-		extraLen := int(binary.LittleEndian.Uint16(cdBuf[pos+30 : pos+32]))
-		commentLen := int(binary.LittleEndian.Uint16(cdBuf[pos+32 : pos+34]))
-		localOff := uint64(binary.LittleEndian.Uint32(cdBuf[pos+42 : pos+46]))
-
-		nextPos := pos + 46 + nameLen + extraLen + commentLen
-		if nextPos > len(cdBuf) {
-			break
-		}
-		extra := cdBuf[pos+46+nameLen : pos+46+nameLen+extraLen]
-		pos = nextPos
-
-		// Skip unencrypted entries
-		if (flags & 0x01) == 0 {
+	var encryptedEntries []zipCentralEntry
+	for _, e := range c.entries {
+		if !e.encrypted || e.isDir || e.compSize == 0 {
 			continue
 		}
-		// Skip strong encryption (PKWARE flag bit 6) — let 7z handle it
-		if (flags & 0x40) != 0 {
+		if e.hasStrongCrypto {
 			return nil, fmt.Errorf("PKWARE strong encryption unsupported natively")
 		}
-
-		// Parse extra fields for ZIP64 & WinZip AES (0x9901)
-		var aesStrength byte
-		isAES := false
-		for ep := 0; ep+4 <= len(extra); {
-			hdrID := binary.LittleEndian.Uint16(extra[ep : ep+2])
-			hdrLen := int(binary.LittleEndian.Uint16(extra[ep+2 : ep+4]))
-			ep += 4
-			if ep+hdrLen > len(extra) {
-				break
-			}
-			field := extra[ep : ep+hdrLen]
-			ep += hdrLen
-
-			switch hdrID {
-			case 0x0001: // ZIP64 extended info
-				fp := 0
-				if uncompSize == 0xFFFFFFFF && fp+8 <= len(field) {
-					uncompSize = binary.LittleEndian.Uint64(field[fp : fp+8])
-					fp += 8
-				}
-				if compSize == 0xFFFFFFFF && fp+8 <= len(field) {
-					compSize = binary.LittleEndian.Uint64(field[fp : fp+8])
-					fp += 8
-				}
-				if localOff == 0xFFFFFFFF && fp+8 <= len(field) {
-					localOff = binary.LittleEndian.Uint64(field[fp : fp+8])
-				}
-			case 0x9901: // WinZip AES extra field
-				if len(field) >= 7 && field[2] == 'A' && field[3] == 'E' {
-					aesStrength = field[4]
-					isAES = (method == 99)
-				}
-			}
-		}
-
-		if compSize == 0 {
-			continue
-		}
-
-		encryptedEntries = append(encryptedEntries, rawEntry{
-			flags:       flags,
-			method:      method,
-			modTime:     modTime,
-			crc32:       entryCRC,
-			compSize:    compSize,
-			uncompSize:  uncompSize,
-			localOffset: localOff,
-			aesStrength: aesStrength,
-			isAES:       isAES,
-		})
+		encryptedEntries = append(encryptedEntries, e)
 	}
-
 	if len(encryptedEntries) == 0 {
 		return nil, fmt.Errorf("no encrypted entries found in ZIP")
 	}
@@ -255,41 +85,15 @@ func parseFastZip(archivePath string) (*fastZipArchive, error) {
 		return encryptedEntries[i].compSize < encryptedEntries[j].compSize
 	})
 
-	// Helper to locate local file data offset & local extra field
-	readLocalDataOffset := func(e rawEntry) (int64, byte, error) {
-		var lh [30]byte
-		if _, err := f.ReadAt(lh[:], int64(e.localOffset)); err != nil {
-			return 0, 0, err
-		}
-		if binary.LittleEndian.Uint32(lh[0:4]) != zipLocalFileHeaderSig {
-			return 0, 0, fmt.Errorf("invalid local file header signature")
-		}
-		lNameLen := int64(binary.LittleEndian.Uint16(lh[26:28]))
-		lExtraLen := int64(binary.LittleEndian.Uint16(lh[28:30]))
-		strength := e.aesStrength
-		if e.method == 99 && strength == 0 && lExtraLen > 0 && lExtraLen <= 4096 {
-			lExtra := make([]byte, lExtraLen)
-			if _, err := f.ReadAt(lExtra, int64(e.localOffset)+30+lNameLen); err == nil {
-				for ep := 0; ep+4 <= len(lExtra); {
-					hdrID := binary.LittleEndian.Uint16(lExtra[ep : ep+2])
-					hdrLen := int(binary.LittleEndian.Uint16(lExtra[ep+2 : ep+4]))
-					ep += 4
-					if ep+hdrLen > len(lExtra) {
-						break
-					}
-					if hdrID == 0x9901 && hdrLen >= 7 && lExtra[ep+2] == 'A' && lExtra[ep+3] == 'E' {
-						strength = lExtra[ep+4]
-					}
-					ep += hdrLen
-				}
-			}
-		}
-		return int64(e.localOffset) + 30 + lNameLen + lExtraLen, strength, nil
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return nil, err
 	}
+	defer f.Close()
 
 	first := encryptedEntries[0]
 	if first.method == 99 || first.isAES {
-		dataOff, strength, err := readLocalDataOffset(first)
+		dataOff, strength, _, err := readZipLocalDataOffset(f, c.baseOffset, &first)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +112,7 @@ func parseFastZip(archivePath string) (*fastZipArchive, error) {
 		}
 
 		minOverhead := uint64(saltLen + 2 + 10)
-		if first.compSize < minOverhead || dataOff+int64(first.compSize) > fileSize {
+		if first.compSize < minOverhead || dataOff+int64(first.compSize) > c.fileSize {
 			return nil, fmt.Errorf("invalid AES entry size")
 		}
 
@@ -339,19 +143,22 @@ func parseFastZip(archivePath string) (*fastZipArchive, error) {
 		}
 
 		return &fastZipArchive{
-			isAES:     true,
-			aesTarget: target,
+			isAES:      true,
+			isPolyglot: c.isPolyglotOrShifted(),
+			baseOffset: c.baseOffset,
+			aesTarget:  target,
 		}, nil
 	}
 
 	// Traditional PKWARE ZipCrypto: collect up to 4 smallest ZipCrypto entries
 	var checks []zipCryptoEntry
-	for _, e := range encryptedEntries {
+	for i := range encryptedEntries {
+		e := &encryptedEntries[i]
 		if e.method == 99 || e.isAES || e.compSize < 12 {
 			continue
 		}
-		dataOff, _, err := readLocalDataOffset(e)
-		if err != nil || dataOff+12 > fileSize {
+		dataOff, _, _, err := readZipLocalDataOffset(f, c.baseOffset, e)
+		if err != nil || dataOff+12 > c.fileSize {
 			continue
 		}
 		var encHdr [12]byte
@@ -365,9 +172,6 @@ func parseFastZip(archivePath string) (*fastZipArchive, error) {
 			crc32:      e.crc32,
 			uncompSize: e.uncompSize,
 		}
-		// Per PKWARE APPNOTE: when bit 3 (data descriptor) is set, byte 11 is high byte of modTime;
-		// otherwise byte 11 is high byte of CRC-32. Some legacy encoders use CRC even with bit 3,
-		// so when bit 3 is set we accept either to guarantee zero false negatives.
 		if (e.flags & 0x08) != 0 {
 			ce.checkByte = byte(e.modTime >> 8)
 			if e.crc32 != 0 && byte(e.crc32>>24) != ce.checkByte {
@@ -378,8 +182,8 @@ func parseFastZip(archivePath string) (*fastZipArchive, error) {
 			ce.checkByte = byte(e.crc32 >> 24)
 		}
 
-		// Buffer payload for the very first (smallest) entry if <= 2MB and method is Store(0) or Deflate(8)
-		if len(checks) == 0 && (e.method == 0 || e.method == 8) && e.compSize-12 <= 2*1024*1024 && dataOff+int64(e.compSize) <= fileSize {
+		// Buffer payload for the very first (smallest) entry if <= 2MB and Store/Deflate
+		if len(checks) == 0 && (e.method == 0 || e.method == 8) && e.compSize-12 <= 2*1024*1024 && dataOff+int64(e.compSize) <= c.fileSize {
 			payload := make([]byte, e.compSize-12)
 			if _, err := f.ReadAt(payload, dataOff+12); err == nil {
 				ce.compData = payload
@@ -399,6 +203,8 @@ func parseFastZip(archivePath string) (*fastZipArchive, error) {
 
 	return &fastZipArchive{
 		isAES:        false,
+		isPolyglot:   c.isPolyglotOrShifted(),
+		baseOffset:   c.baseOffset,
 		cryptoChecks: checks,
 	}, nil
 }
@@ -530,6 +336,13 @@ func encodeGBKBytes(s string) ([]byte, bool) {
 	return b, true
 }
 
+func (z *fastZipArchive) confirmPassword(ctx context.Context, archivePath, pw string, info archiveEncryptionInfo) bool {
+	if info.nativeZipOnly || z.isPolyglot {
+		return verifyZipPasswordNative(archivePath, pw)
+	}
+	return testPassword(ctx, archivePath, pw, info)
+}
+
 // testZipCryptoBatch tests a slice of password strings against ZipCrypto and returns the matched index or -1.
 func (z *fastZipArchive) testZipCryptoBatch(ctx context.Context, archivePath string, info archiveEncryptionInfo, candidates []string, decBuf *[]byte) (int, bool) {
 	for i, pw := range candidates {
@@ -540,8 +353,7 @@ func (z *fastZipArchive) testZipCryptoBatch(ctx context.Context, archivePath str
 			}
 		}
 		if matched {
-			// Final 100% confirmation with 7z to guarantee zero false positives
-			if testPassword(ctx, archivePath, pw, info) {
+			if z.confirmPassword(ctx, archivePath, pw, info) {
 				return i, true
 			}
 		}
@@ -566,7 +378,7 @@ func (z *fastZipArchive) testZipAESBatch(ctx context.Context, archivePath string
 			if outBuf[k][t.pvvOffset] == t.pvv[0] && outBuf[k][t.pvvOffset+1] == t.pvv[1] {
 				if z.verifyAESAuthCode(pwBuf[k]) {
 					origIdx := idxMap[k]
-					if testPassword(ctx, archivePath, candidates[origIdx], info) {
+					if z.confirmPassword(ctx, archivePath, candidates[origIdx], info) {
 						return origIdx, true
 					}
 				}

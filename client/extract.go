@@ -52,6 +52,11 @@ func handleExtract(archivePath string, extractPath string, password string, isFo
 // extractPath: 解压路径
 // 返回：错误信息
 func extractArchive(archivePath string, password string, extractPath string) error {
+	// 对前置伪装/偏移 ZIP（如视频种/图种、偏移 ZIP64、尾部含附加数据），7z 通常会报 Is not archive；
+	// 若全为标准 Store/Deflate 条目，直接走原生零拷贝流式并发解压引擎（免去拷贝数 GB 临时文件）。
+	if c, err := parseZipContainer(archivePath); err == nil && c.isPolyglotOrShifted() && c.allStandardComp {
+		return extractZipNative(archivePath, password, extractPath)
+	}
 
 	// 如果解压目录不存在，则创建解压目录
 	if _, err := os.Stat(extractPath); os.IsNotExist(err) { // 如果解压目录不存在
@@ -95,14 +100,19 @@ func extractArchive(archivePath string, password string, extractPath string) err
 	done <- true
 	fmt.Println()
 
+	if err != nil {
+		// 若 7z 解压失败且目标为合法 ZIP，尝试原生容错解压引擎兜底
+		if c, zipErr := parseZipContainer(archivePath); zipErr == nil && c.allStandardComp {
+			fmt.Println("7z 解压失败，正在切换原生 ZIP 容错引擎重试...")
+			return extractZipNative(archivePath, password, extractPath)
+		}
+		return fmt.Errorf("解压失败: %v", err)
+	}
+
 	// 显示总用时
 	totalTime := time.Since(startTime)
 	fmt.Printf("\n解压完成，总用时: %s\n", formatDuration(totalTime))
 	reportPassword(archivePath, password)
-
-	if err != nil {
-		return fmt.Errorf("解压失败: %v", err)
-	}
 
 	return nil
 }

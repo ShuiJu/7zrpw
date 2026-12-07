@@ -43,6 +43,7 @@ type archiveEncryptionInfo struct {
 	encrypted        bool
 	headersEncrypted bool
 	testTarget       string
+	nativeZipOnly    bool // 7z 无法打开的前置伪装/偏移 ZIP（如视频种/图种/ZIP64偏移），由原生引擎探测、验密并解压
 }
 
 // format7zPasswordArg 返回 7z 的密码参数。exec.Command 会负责参数转义，不能手动添加引号。
@@ -64,6 +65,18 @@ func inspectArchiveEncryption(ctx context.Context, archivePath string) (archiveE
 		if strings.Contains(lowerOutput, "wrong password") ||
 			strings.Contains(lowerOutput, "cannot open encrypted archive") {
 			return archiveEncryptionInfo{encrypted: true, headersEncrypted: true}, nil
+		}
+		// 7z 无法打开时，自动回退到原生容错 ZIP 解析（支持大偏移视频种/图种及偏移 ZIP64）
+		if c, zipErr := parseZipContainer(archivePath); zipErr == nil && len(c.entries) > 0 {
+			if c.baseOffset > 0 {
+				fmt.Printf("检测到前置伪装/偏移 ZIP 压缩包（前缀大小 %s），启用原生容错引擎。\n", formatFileSize(c.baseOffset))
+			} else if c.trailingBytes > 0 {
+				fmt.Printf("检测到尾部含附加数据的 ZIP 压缩包（尾部 %s），启用原生容错引擎。\n", formatFileSize(c.trailingBytes))
+			}
+			return archiveEncryptionInfo{
+				encrypted:     c.hasEncrypted,
+				nativeZipOnly: true,
+			}, nil
 		}
 		return archiveEncryptionInfo{}, fmt.Errorf("读取压缩包目录失败: %w", err)
 	}
@@ -113,7 +126,11 @@ func parseArchiveEncryptionOutput(output string) archiveEncryptionInfo {
 }
 
 // testPassword 使用 7z 退出码判断密码，并允许找到密码后取消其他进程。
+// 对 7z 无法打开的前置伪装/偏移 ZIP，自动使用原生 ZIP 校验。
 func testPassword(parent context.Context, archivePath, password string, info archiveEncryptionInfo) bool {
+	if info.nativeZipOnly {
+		return verifyZipPasswordNative(archivePath, password)
+	}
 	ctx, cancel := context.WithTimeout(parent, passwordAttemptTimeout)
 	defer cancel()
 
@@ -178,29 +195,7 @@ func openNativeFastEngine(archivePath string) *nativeFastEngine {
 		}
 	}
 
-	// 2. ZIP signature: PK\x03\x04 (or SFX/prepended data checked below)
-	if magic[0] == 'P' && magic[1] == 'K' {
-		if fz, err := parseFastZip(archivePath); err == nil {
-			if fz.isAES {
-				return &nativeFastEngine{
-					name:      fmt.Sprintf("ZIP-AES 原生引擎 (%s)", detectedCPU.sha1BackendName()),
-					batchSize: 128,
-					testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, _ *[]byte) (int, bool) {
-						return fz.testZipAESBatch(ctx, path, info, cands)
-					},
-				}
-			}
-			return &nativeFastEngine{
-				name:      "ZIP-ZipCrypto 原生引擎",
-				batchSize: 2048,
-				testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, scratch *[]byte) (int, bool) {
-					return fz.testZipCryptoBatch(ctx, path, info, cands, scratch)
-				},
-			}
-		}
-	}
-
-	// 3. RAR5 signature: Rar!\x1a\x07\x01\x00
+	// 2. RAR5 signature: Rar!\x1a\x07\x01\x00
 	if n >= 8 && magic == rar5Signature {
 		if fr5, err := parseFastRAR5(archivePath); err == nil {
 			backend := detectedCPU.sha256BackendName()
@@ -217,7 +212,7 @@ func openNativeFastEngine(archivePath string) *nativeFastEngine {
 		}
 	}
 
-	// 4. RAR3 signature: Rar!\x1a\x07\x00
+	// 3. RAR3 signature: Rar!\x1a\x07\x00
 	if n >= 7 && magic[0] == 0x52 && magic[1] == 0x61 && magic[2] == 0x72 && magic[3] == 0x21 && magic[4] == 0x1A && magic[5] == 0x07 && magic[6] == 0x00 {
 		if fr3, err := parseFastRAR3(archivePath); err == nil {
 			return &nativeFastEngine{
@@ -227,6 +222,30 @@ func openNativeFastEngine(archivePath string) *nativeFastEngine {
 					return fr3.testBatchCPU(ctx, path, info, cands)
 				},
 			}
+		}
+	}
+
+	// 4. ZIP (including prepended polyglot/video/image+ZIP and shifted ZIP64 where magic[0..1] != "PK")
+	if fz, err := parseFastZip(archivePath); err == nil {
+		suffix := ""
+		if fz.baseOffset > 0 {
+			suffix = fmt.Sprintf(", 前置偏移 %s", formatFileSize(fz.baseOffset))
+		}
+		if fz.isAES {
+			return &nativeFastEngine{
+				name:      fmt.Sprintf("ZIP-AES 原生引擎 (%s%s)", detectedCPU.sha1BackendName(), suffix),
+				batchSize: 128,
+				testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, _ *[]byte) (int, bool) {
+					return fz.testZipAESBatch(ctx, path, info, cands)
+				},
+			}
+		}
+		return &nativeFastEngine{
+			name:      fmt.Sprintf("ZIP-ZipCrypto 原生引擎%s", suffix),
+			batchSize: 2048,
+			testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, scratch *[]byte) (int, bool) {
+				return fz.testZipCryptoBatch(ctx, path, info, cands, scratch)
+			},
 		}
 	}
 
