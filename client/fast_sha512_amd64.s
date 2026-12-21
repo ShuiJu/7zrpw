@@ -1,0 +1,475 @@
+//go:build amd64
+
+#include "textflag.h"
+
+DATA sha512KTable<>+0x00(SB)/8, $0x428a2f98d728ae22
+DATA sha512KTable<>+0x08(SB)/8, $0x7137449123ef65cd
+DATA sha512KTable<>+0x10(SB)/8, $0xb5c0fbcfec4d3b2f
+DATA sha512KTable<>+0x18(SB)/8, $0xe9b5dba58189dbbc
+DATA sha512KTable<>+0x20(SB)/8, $0x3956c25bf348b538
+DATA sha512KTable<>+0x28(SB)/8, $0x59f111f1b605d019
+DATA sha512KTable<>+0x30(SB)/8, $0x923f82a4af194f9b
+DATA sha512KTable<>+0x38(SB)/8, $0xab1c5ed5da6d8118
+DATA sha512KTable<>+0x40(SB)/8, $0xd807aa98a3030242
+DATA sha512KTable<>+0x48(SB)/8, $0x12835b0145706fbe
+DATA sha512KTable<>+0x50(SB)/8, $0x243185be4ee4b28c
+DATA sha512KTable<>+0x58(SB)/8, $0x550c7dc3d5ffb4e2
+DATA sha512KTable<>+0x60(SB)/8, $0x72be5d74f27b896f
+DATA sha512KTable<>+0x68(SB)/8, $0x80deb1fe3b1696b1
+DATA sha512KTable<>+0x70(SB)/8, $0x9bdc06a725c71235
+DATA sha512KTable<>+0x78(SB)/8, $0xc19bf174cf692694
+DATA sha512KTable<>+0x80(SB)/8, $0xe49b69c19ef14ad2
+DATA sha512KTable<>+0x88(SB)/8, $0xefbe4786384f25e3
+DATA sha512KTable<>+0x90(SB)/8, $0x0fc19dc68b8cd5b5
+DATA sha512KTable<>+0x98(SB)/8, $0x240ca1cc77ac9c65
+DATA sha512KTable<>+0xa0(SB)/8, $0x2de92c6f592b0275
+DATA sha512KTable<>+0xa8(SB)/8, $0x4a7484aa6ea6e483
+DATA sha512KTable<>+0xb0(SB)/8, $0x5cb0a9dcbd41fbd4
+DATA sha512KTable<>+0xb8(SB)/8, $0x76f988da831153b5
+DATA sha512KTable<>+0xc0(SB)/8, $0x983e5152ee66dfab
+DATA sha512KTable<>+0xc8(SB)/8, $0xa831c66d2db43210
+DATA sha512KTable<>+0xd0(SB)/8, $0xb00327c898fb213f
+DATA sha512KTable<>+0xd8(SB)/8, $0xbf597fc7beef0ee4
+DATA sha512KTable<>+0xe0(SB)/8, $0xc6e00bf33da88fc2
+DATA sha512KTable<>+0xe8(SB)/8, $0xd5a79147930aa725
+DATA sha512KTable<>+0xf0(SB)/8, $0x06ca6351e003826f
+DATA sha512KTable<>+0xf8(SB)/8, $0x142929670a0e6e70
+DATA sha512KTable<>+0x100(SB)/8, $0x27b70a8546d22ffc
+DATA sha512KTable<>+0x108(SB)/8, $0x2e1b21385c26c926
+DATA sha512KTable<>+0x110(SB)/8, $0x4d2c6dfc5ac42aed
+DATA sha512KTable<>+0x118(SB)/8, $0x53380d139d95b3df
+DATA sha512KTable<>+0x120(SB)/8, $0x650a73548baf63de
+DATA sha512KTable<>+0x128(SB)/8, $0x766a0abb3c77b2a8
+DATA sha512KTable<>+0x130(SB)/8, $0x81c2c92e47edaee6
+DATA sha512KTable<>+0x138(SB)/8, $0x92722c851482353b
+DATA sha512KTable<>+0x140(SB)/8, $0xa2bfe8a14cf10364
+DATA sha512KTable<>+0x148(SB)/8, $0xa81a664bbc423001
+DATA sha512KTable<>+0x150(SB)/8, $0xc24b8b70d0f89791
+DATA sha512KTable<>+0x158(SB)/8, $0xc76c51a30654be30
+DATA sha512KTable<>+0x160(SB)/8, $0xd192e819d6ef5218
+DATA sha512KTable<>+0x168(SB)/8, $0xd69906245565a910
+DATA sha512KTable<>+0x170(SB)/8, $0xf40e35855771202a
+DATA sha512KTable<>+0x178(SB)/8, $0x106aa07032bbd1b8
+DATA sha512KTable<>+0x180(SB)/8, $0x19a4c116b8d2d0c8
+DATA sha512KTable<>+0x188(SB)/8, $0x1e376c085141ab53
+DATA sha512KTable<>+0x190(SB)/8, $0x2748774cdf8eeb99
+DATA sha512KTable<>+0x198(SB)/8, $0x34b0bcb5e19b48a8
+DATA sha512KTable<>+0x1a0(SB)/8, $0x391c0cb3c5c95a63
+DATA sha512KTable<>+0x1a8(SB)/8, $0x4ed8aa4ae3418acb
+DATA sha512KTable<>+0x1b0(SB)/8, $0x5b9cca4f7763e373
+DATA sha512KTable<>+0x1b8(SB)/8, $0x682e6ff3d6b2b8a3
+DATA sha512KTable<>+0x1c0(SB)/8, $0x748f82ee5defb2fc
+DATA sha512KTable<>+0x1c8(SB)/8, $0x78a5636f43172f60
+DATA sha512KTable<>+0x1d0(SB)/8, $0x84c87814a1f0ab72
+DATA sha512KTable<>+0x1d8(SB)/8, $0x8cc702081a6439ec
+DATA sha512KTable<>+0x1e0(SB)/8, $0x90befffa23631e28
+DATA sha512KTable<>+0x1e8(SB)/8, $0xa4506cebde82bde9
+DATA sha512KTable<>+0x1f0(SB)/8, $0xbef9a3f7b2c67915
+DATA sha512KTable<>+0x1f8(SB)/8, $0xc67178f2e372532b
+DATA sha512KTable<>+0x200(SB)/8, $0xca273eceea26619c
+DATA sha512KTable<>+0x208(SB)/8, $0xd186b8c721c0c207
+DATA sha512KTable<>+0x210(SB)/8, $0xeada7dd6cde0eb1e
+DATA sha512KTable<>+0x218(SB)/8, $0xf57d4f7fee6ed178
+DATA sha512KTable<>+0x220(SB)/8, $0x06f067aa72176fba
+DATA sha512KTable<>+0x228(SB)/8, $0x0a637dc5a2c898a6
+DATA sha512KTable<>+0x230(SB)/8, $0x113f9804bef90dae
+DATA sha512KTable<>+0x238(SB)/8, $0x1b710b35131c471b
+DATA sha512KTable<>+0x240(SB)/8, $0x28db77f523047d84
+DATA sha512KTable<>+0x248(SB)/8, $0x32caab7b40c72493
+DATA sha512KTable<>+0x250(SB)/8, $0x3c9ebe0a15c9bebc
+DATA sha512KTable<>+0x258(SB)/8, $0x431d67c49c100d4c
+DATA sha512KTable<>+0x260(SB)/8, $0x4cc5d4becb3e42b6
+DATA sha512KTable<>+0x268(SB)/8, $0x597f299cfc657e2a
+DATA sha512KTable<>+0x270(SB)/8, $0x5fcb6fab3ad6faec
+DATA sha512KTable<>+0x278(SB)/8, $0x6c44198c4a475817
+GLOBL sha512KTable<>(SB), RODATA|NOPTR, $640
+
+DATA sha512BswapMask<>+0(SB)/8, $0x0001020304050607
+DATA sha512BswapMask<>+8(SB)/8, $0x08090a0b0c0d0e0f
+DATA sha512BswapMask<>+16(SB)/8, $0x1011121314151617
+DATA sha512BswapMask<>+24(SB)/8, $0x18191a1b1c1d1e1f
+DATA sha512BswapMask<>+32(SB)/8, $0x2021222324252627
+DATA sha512BswapMask<>+40(SB)/8, $0x28292a2b2c2d2e2f
+DATA sha512BswapMask<>+48(SB)/8, $0x3031323334353637
+DATA sha512BswapMask<>+56(SB)/8, $0x38393a3b3c3d3e3f
+DATA sha512BswapMask<>+64(SB)/8, $0x4041424344454647
+DATA sha512BswapMask<>+72(SB)/8, $0x48494a4b4c4d4e4f
+DATA sha512BswapMask<>+80(SB)/8, $0x5051525354555657
+DATA sha512BswapMask<>+88(SB)/8, $0x58595a5b5c5d5e5f
+DATA sha512BswapMask<>+96(SB)/8, $0x6061626364656667
+DATA sha512BswapMask<>+104(SB)/8, $0x68696a6b6c6d6e6f
+DATA sha512BswapMask<>+112(SB)/8, $0x7071727374757677
+DATA sha512BswapMask<>+120(SB)/8, $0x78797a7b7c7d7e7f
+GLOBL sha512BswapMask<>(SB), RODATA|NOPTR, $128
+
+// ============================================================================
+// SHA-512 AVX-512 16-way block compression
+// State a..h in Z0..Z7 (each = one a..h word broadcast across 16 lanes)
+// W[0..15] in Z8..Z23; scratch Z24..Z31; K base in R12
+// state/w arrays are [8][16]uint64 / [16][16]uint64 (lane-major like SHA-256)
+// ============================================================================
+
+#define SHA512_NEXT_W(w0, w1, w9, w14) \
+	VPRORQ $1, w1, Z24; \
+	VPRORQ $8, w1, Z25; \
+	VPSRLQ $7, w1, Z26; \
+	VPTERNLOGQ $0x96, Z26, Z25, Z24; \
+	VPRORQ $19, w14, Z27; \
+	VPRORQ $61, w14, Z28; \
+	VPSRLQ $6, w14, Z29; \
+	VPTERNLOGQ $0x96, Z29, Z28, Z27; \
+	VPADDQ Z24, w0, w0; \
+	VPADDQ w9, w0, w0; \
+	VPADDQ Z27, w0, w0
+
+// T1 = h + BSIG1(e) + Ch(e,f,g) + K + w ; T2 = BSIG0(a) + Maj(a,b,c)
+
+// Round: T1 -> Z24, T2 -> Z29, new a -> h reg, new e -> d reg (rotation via arg permutation).
+#define SHA512_RND(a, b, c, d, e, f, g, h, koff, w) \
+	VPBROADCASTQ koff(R12), Z24; \
+	VPADDQ w, Z24, Z24; \
+	VPADDQ h, Z24, Z24; \
+	VPRORQ $14, e, Z25; \
+	VPRORQ $18, e, Z26; \
+	VPRORQ $41, e, Z27; \
+	VPTERNLOGQ $0x96, Z27, Z26, Z25; \
+	VPADDQ Z25, Z24, Z24; \
+	VMOVDQA64 e, Z28; \
+	VPTERNLOGQ $0xCA, g, f, Z28; \
+	VPADDQ Z28, Z24, Z24; \
+	VPRORQ $28, a, Z25; \
+	VPRORQ $34, a, Z26; \
+	VPRORQ $39, a, Z27; \
+	VPTERNLOGQ $0x96, Z27, Z26, Z25; \
+	VMOVDQA64 a, Z29; \
+	VPTERNLOGQ $0xE8, c, b, Z29; \
+	VPADDQ Z25, Z29, Z29; \
+	VPADDQ Z24, Z29, h; \
+	VPADDQ Z24, d, d
+
+// The state rotation is done by the caller passing permuted register args,
+// same trick as SHA-256 (a..h rotate through Z0..Z7 positions).
+
+#define SHA512_ALL128() \
+	SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x000, Z8); \
+	SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x008, Z9); \
+	SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x010, Z10); \
+	SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x018, Z11); \
+	SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x020, Z12); \
+	SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x028, Z13); \
+	SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x030, Z14); \
+	SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x038, Z15); \
+	SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x040, Z16); \
+	SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x048, Z17); \
+	SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x050, Z18); \
+	SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x058, Z19); \
+	SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x060, Z20); \
+	SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x068, Z21); \
+	SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x070, Z22); \
+	SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x078, Z23); \
+	SHA512_NEXT_W(Z8,  Z9,  Z17, Z22); SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x080, Z8); \
+	SHA512_NEXT_W(Z9,  Z10, Z18, Z23); SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x088, Z9); \
+	SHA512_NEXT_W(Z10, Z11, Z19, Z8);  SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x090, Z10); \
+	SHA512_NEXT_W(Z11, Z12, Z20, Z9);  SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x098, Z11); \
+	SHA512_NEXT_W(Z12, Z13, Z21, Z10); SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x0a0, Z12); \
+	SHA512_NEXT_W(Z13, Z14, Z22, Z11); SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x0a8, Z13); \
+	SHA512_NEXT_W(Z14, Z15, Z23, Z12); SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x0b0, Z14); \
+	SHA512_NEXT_W(Z15, Z16, Z8,  Z13); SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x0b8, Z15); \
+	SHA512_NEXT_W(Z16, Z17, Z9,  Z14); SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x0c0, Z16); \
+	SHA512_NEXT_W(Z17, Z18, Z10, Z15); SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x0c8, Z17); \
+	SHA512_NEXT_W(Z18, Z19, Z11, Z16); SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x0d0, Z18); \
+	SHA512_NEXT_W(Z19, Z20, Z12, Z17); SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x0d8, Z19); \
+	SHA512_NEXT_W(Z20, Z21, Z13, Z18); SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x0e0, Z20); \
+	SHA512_NEXT_W(Z21, Z22, Z14, Z19); SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x0e8, Z21); \
+	SHA512_NEXT_W(Z22, Z23, Z15, Z20); SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x0f0, Z22); \
+	SHA512_NEXT_W(Z23, Z8,  Z16, Z21); SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x0f8, Z23); \
+	SHA512_NEXT_W(Z8,  Z9,  Z17, Z22); SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x100, Z8); \
+	SHA512_NEXT_W(Z9,  Z10, Z18, Z23); SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x108, Z9); \
+	SHA512_NEXT_W(Z10, Z11, Z19, Z8);  SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x110, Z10); \
+	SHA512_NEXT_W(Z11, Z12, Z20, Z9);  SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x118, Z11); \
+	SHA512_NEXT_W(Z12, Z13, Z21, Z10); SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x120, Z12); \
+	SHA512_NEXT_W(Z13, Z14, Z22, Z11); SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x128, Z13); \
+	SHA512_NEXT_W(Z14, Z15, Z23, Z12); SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x130, Z14); \
+	SHA512_NEXT_W(Z15, Z16, Z8,  Z13); SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x138, Z15); \
+	SHA512_NEXT_W(Z16, Z17, Z9,  Z14); SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x140, Z16); \
+	SHA512_NEXT_W(Z17, Z18, Z10, Z15); SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x148, Z17); \
+	SHA512_NEXT_W(Z18, Z19, Z11, Z16); SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x150, Z18); \
+	SHA512_NEXT_W(Z19, Z20, Z12, Z17); SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x158, Z19); \
+	SHA512_NEXT_W(Z20, Z21, Z13, Z18); SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x160, Z20); \
+	SHA512_NEXT_W(Z21, Z22, Z14, Z19); SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x168, Z21); \
+	SHA512_NEXT_W(Z22, Z23, Z15, Z20); SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x170, Z22); \
+	SHA512_NEXT_W(Z23, Z8,  Z16, Z21); SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x178, Z23); \
+	SHA512_NEXT_W(Z8,  Z9,  Z17, Z22); SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x180, Z8); \
+	SHA512_NEXT_W(Z9,  Z10, Z18, Z23); SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x188, Z9); \
+	SHA512_NEXT_W(Z10, Z11, Z19, Z8);  SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x190, Z10); \
+	SHA512_NEXT_W(Z11, Z12, Z20, Z9);  SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x198, Z11); \
+	SHA512_NEXT_W(Z12, Z13, Z21, Z10); SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x1a0, Z12); \
+	SHA512_NEXT_W(Z13, Z14, Z22, Z11); SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x1a8, Z13); \
+	SHA512_NEXT_W(Z14, Z15, Z23, Z12); SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x1b0, Z14); \
+	SHA512_NEXT_W(Z15, Z16, Z8,  Z13); SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x1b8, Z15); \
+	SHA512_NEXT_W(Z16, Z17, Z9,  Z14); SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x1c0, Z16); \
+	SHA512_NEXT_W(Z17, Z18, Z10, Z15); SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x1c8, Z17); \
+	SHA512_NEXT_W(Z18, Z19, Z11, Z16); SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x1d0, Z18); \
+	SHA512_NEXT_W(Z19, Z20, Z12, Z17); SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x1d8, Z19); \
+	SHA512_NEXT_W(Z20, Z21, Z13, Z18); SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x1e0, Z20); \
+	SHA512_NEXT_W(Z21, Z22, Z14, Z19); SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x1e8, Z21); \
+	SHA512_NEXT_W(Z22, Z23, Z15, Z20); SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x1f0, Z22); \
+	SHA512_NEXT_W(Z23, Z8,  Z16, Z21); SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x1f8, Z23); \
+	SHA512_NEXT_W(Z8,  Z9,  Z17, Z22); SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x200, Z8); \
+	SHA512_NEXT_W(Z9,  Z10, Z18, Z23); SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x208, Z9); \
+	SHA512_NEXT_W(Z10, Z11, Z19, Z8);  SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x210, Z10); \
+	SHA512_NEXT_W(Z11, Z12, Z20, Z9);  SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x218, Z11); \
+	SHA512_NEXT_W(Z12, Z13, Z21, Z10); SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x220, Z12); \
+	SHA512_NEXT_W(Z13, Z14, Z22, Z11); SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x228, Z13); \
+	SHA512_NEXT_W(Z14, Z15, Z23, Z12); SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x230, Z14); \
+	SHA512_NEXT_W(Z15, Z16, Z8,  Z13); SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x238, Z15); \
+	SHA512_NEXT_W(Z16, Z17, Z9,  Z14); SHA512_RND(Z0, Z1, Z2, Z3, Z4, Z5, Z6, Z7, 0x240, Z16); \
+	SHA512_NEXT_W(Z17, Z18, Z10, Z15); SHA512_RND(Z7, Z0, Z1, Z2, Z3, Z4, Z5, Z6, 0x248, Z17); \
+	SHA512_NEXT_W(Z18, Z19, Z11, Z16); SHA512_RND(Z6, Z7, Z0, Z1, Z2, Z3, Z4, Z5, 0x250, Z18); \
+	SHA512_NEXT_W(Z19, Z20, Z12, Z17); SHA512_RND(Z5, Z6, Z7, Z0, Z1, Z2, Z3, Z4, 0x258, Z19); \
+	SHA512_NEXT_W(Z20, Z21, Z13, Z18); SHA512_RND(Z4, Z5, Z6, Z7, Z0, Z1, Z2, Z3, 0x260, Z20); \
+	SHA512_NEXT_W(Z21, Z22, Z14, Z19); SHA512_RND(Z3, Z4, Z5, Z6, Z7, Z0, Z1, Z2, 0x268, Z21); \
+	SHA512_NEXT_W(Z22, Z23, Z15, Z20); SHA512_RND(Z2, Z3, Z4, Z5, Z6, Z7, Z0, Z1, 0x270, Z22); \
+	SHA512_NEXT_W(Z23, Z8,  Z16, Z21); SHA512_RND(Z1, Z2, Z3, Z4, Z5, Z6, Z7, Z0, 0x278, Z23)
+
+// func sha512Block16Way(state *[8][16]uint64, w *[16][16]uint64)
+// Each [8][16]uint64 row is 128 bytes = two ZMMs of 8 lanes; process lanes 0-7
+// then lanes 8-15 (AX/BX advance by 64 bytes between halves).
+TEXT ·sha512Block16Way(SB), NOSPLIT, $0-16
+	MOVQ state+0(FP), AX
+	MOVQ w+8(FP), BX
+	LEAQ sha512KTable<>(SB), R12
+	MOVQ $2, CX
+
+sha512_block16_half_loop:
+	VMOVDQU64 0(BX), Z8
+	VMOVDQU64 128(BX), Z9
+	VMOVDQU64 256(BX), Z10
+	VMOVDQU64 384(BX), Z11
+	VMOVDQU64 512(BX), Z12
+	VMOVDQU64 640(BX), Z13
+	VMOVDQU64 768(BX), Z14
+	VMOVDQU64 896(BX), Z15
+	VMOVDQU64 1024(BX), Z16
+	VMOVDQU64 1152(BX), Z17
+	VMOVDQU64 1280(BX), Z18
+	VMOVDQU64 1408(BX), Z19
+	VMOVDQU64 1536(BX), Z20
+	VMOVDQU64 1664(BX), Z21
+	VMOVDQU64 1792(BX), Z22
+	VMOVDQU64 1920(BX), Z23
+
+	VMOVDQU64 0(AX), Z0
+	VMOVDQU64 128(AX), Z1
+	VMOVDQU64 256(AX), Z2
+	VMOVDQU64 384(AX), Z3
+	VMOVDQU64 512(AX), Z4
+	VMOVDQU64 640(AX), Z5
+	VMOVDQU64 768(AX), Z6
+	VMOVDQU64 896(AX), Z7
+
+	SHA512_ALL128()
+
+	VPADDQ 0(AX), Z0, Z0
+	VPADDQ 128(AX), Z1, Z1
+	VPADDQ 256(AX), Z2, Z2
+	VPADDQ 384(AX), Z3, Z3
+	VPADDQ 512(AX), Z4, Z4
+	VPADDQ 640(AX), Z5, Z5
+	VPADDQ 768(AX), Z6, Z6
+	VPADDQ 896(AX), Z7, Z7
+
+	VMOVDQU64 Z0, 0(AX)
+	VMOVDQU64 Z1, 128(AX)
+	VMOVDQU64 Z2, 256(AX)
+	VMOVDQU64 Z3, 384(AX)
+	VMOVDQU64 Z4, 512(AX)
+	VMOVDQU64 Z5, 640(AX)
+	VMOVDQU64 Z6, 768(AX)
+	VMOVDQU64 Z7, 896(AX)
+
+	ADDQ $64, AX
+	ADDQ $64, BX
+	DECQ CX
+	JNZ sha512_block16_half_loop
+
+	VZEROUPPER
+	RET
+
+// ============================================================================
+// AVX-512 16-way SHA-512 PBKDF2-HMAC iteration
+// Same contract as sha256Block16Way-style lane-major arrays.
+// ipad/opad/u/acc are *[8][16]uint64 (state word-major, lane-minor).
+// Message block for inner: W[0..7]=u, W[8]=0x80 (byte) => as uint64 W[8]=0x8000000000000000,
+//   W[9..14]=0, W[15]=BE bitlen = 128 bytes*8=1024 for inner? Careful:
+//   inner message = 64-byte state block + 32-byte digest? No: HMAC inner pads ipad(128B block)
+//   then message = u(64B) only => 128+64=192 bytes -> 3 blocks total, but our midstate
+//   ipad already absorbed the 128-byte ipad block. Remaining: u(64B) + pad(0x80 + zeros + len128B).
+//   So block layout W[0..7]=u (64B), W[8]=0x80<<56, W[9..13]=0, W[14]=0, W[15]=1536? len=192B ->192*8=1536.
+// Wait: SHA-512 block=128B. ipad midstate already consumed 128B. Message remaining = 64B u.
+// Total hashed = 128(ipad)+64(u)=192B. Pad: after u(64B) we need 0x80 then zeros then 128-bit len.
+// Remaining space in current block after 64B u = 64B. Need 1B 0x80 + zeros + 16B len = fits.
+// W[8] (bytes 64..71) = 0x80 followed by zeros => uint64 BE = 0x8000000000000000.
+// W[9..14]=0 (bytes 72..119), W[15] = bytes 120..127 = 16-byte length field: high 8B=0, low 8B=192*8=1536.
+// So W[15] = 1536 (BE uint64 at offset 8 of the 16-byte len field -> last word). Actually len field
+// occupies W[14] (high 64 bits=0) and W[15] (low 64 bits=1536). So W[14]=0, W[15]=1536.
+// Outer: opad midstate + inner digest(64B): same layout, W[0..7]=inner, W[8]=0x80.., W[15]=1536.
+// ============================================================================
+
+// func pbkdf2SHA512Iter16Way(ipad, opad, u, acc *[8][16]uint64, iters int)
+// Each [8][16]uint64 row is 128 bytes = two ZMMs of 8 lanes; process lanes 0-7
+// then lanes 8-15 (pointers advance by 64 bytes between halves).
+TEXT ·pbkdf2SHA512Iter16Way(SB), NOSPLIT, $16-40
+	MOVQ ipad+0(FP), R8
+	MOVQ opad+8(FP), R9
+	MOVQ u+16(FP), R10
+	MOVQ acc+24(FP), R11
+	MOVQ iters+32(FP), CX
+
+	TESTQ CX, CX
+	JLE pbkdf2_sha512_avx512_done
+	MOVQ CX, 0(SP)                            // save iters
+
+	LEAQ sha512KTable<>(SB), R12
+
+	// Constants
+	MOVQ $0x8000000000000000, AX
+	VMOVQ AX, X30
+	VPBROADCASTQ X30, Z30                     // 0x80 pad word
+	MOVQ $1536, AX
+	VMOVQ AX, X31
+	VPBROADCASTQ X31, Z31                     // W[15]=1536
+
+	MOVQ $2, DX                               // two 8-lane halves
+pbkdf2_sha512_half_loop:
+	MOVQ 0(SP), CX
+
+	// Keep u in Z16..Z23 across iterations (like SHA-1 design)
+	VMOVDQU64 0(R10), Z16
+	VMOVDQU64 128(R10), Z17
+	VMOVDQU64 256(R10), Z18
+	VMOVDQU64 384(R10), Z19
+	VMOVDQU64 512(R10), Z20
+	VMOVDQU64 640(R10), Z21
+	VMOVDQU64 768(R10), Z22
+	VMOVDQU64 896(R10), Z23
+
+pbkdf2_sha512_loop:
+	// Inner: W[0..7]=u(Z16..Z23), W[8]=0x80.., W[9..13]=0, W[14]=0, W[15]=1536
+	VMOVDQA64 Z16, Z8
+	VMOVDQA64 Z17, Z9
+	VMOVDQA64 Z18, Z10
+	VMOVDQA64 Z19, Z11
+	VMOVDQA64 Z20, Z12
+	VMOVDQA64 Z21, Z13
+	VMOVDQA64 Z22, Z14
+	VMOVDQA64 Z23, Z15
+	VPXORQ Z29, Z29, Z29                      // zero for W[9..14]
+	VMOVDQA64 Z30, Z16  // W[8]
+	VMOVDQA64 Z29, Z17  // W[9]
+	VMOVDQA64 Z29, Z18
+	VMOVDQA64 Z29, Z19
+	VMOVDQA64 Z29, Z20
+	VMOVDQA64 Z29, Z21
+	VMOVDQA64 Z29, Z22  // W[14]=0 (high len)
+	VMOVDQA64 Z31, Z23                        // W[15]=1536
+
+	VMOVDQU64 0(R8), Z0
+	VMOVDQU64 128(R8), Z1
+	VMOVDQU64 256(R8), Z2
+	VMOVDQU64 384(R8), Z3
+	VMOVDQU64 512(R8), Z4
+	VMOVDQU64 640(R8), Z5
+	VMOVDQU64 768(R8), Z6
+	VMOVDQU64 896(R8), Z7
+
+	SHA512_ALL128()
+
+	VPADDQ 0(R8), Z0, Z16
+	VPADDQ 128(R8), Z1, Z17
+	VPADDQ 256(R8), Z2, Z18
+	VPADDQ 384(R8), Z3, Z19
+	VPADDQ 512(R8), Z4, Z20
+	VPADDQ 640(R8), Z5, Z21
+	VPADDQ 768(R8), Z6, Z22
+	VPADDQ 896(R8), Z7, Z23
+
+	// Outer: W[0..7]=inner(Z16..Z23), pad same
+	VMOVDQA64 Z16, Z8
+	VMOVDQA64 Z17, Z9
+	VMOVDQA64 Z18, Z10
+	VMOVDQA64 Z19, Z11
+	VMOVDQA64 Z20, Z12
+	VMOVDQA64 Z21, Z13
+	VMOVDQA64 Z22, Z14
+	VMOVDQA64 Z23, Z15
+	VPXORQ Z29, Z29, Z29
+	VMOVDQA64 Z30, Z16
+	VMOVDQA64 Z29, Z17
+	VMOVDQA64 Z29, Z18
+	VMOVDQA64 Z29, Z19
+	VMOVDQA64 Z29, Z20
+	VMOVDQA64 Z29, Z21
+	VMOVDQA64 Z29, Z22
+	VMOVDQA64 Z31, Z23
+
+	VMOVDQU64 0(R9), Z0
+	VMOVDQU64 128(R9), Z1
+	VMOVDQU64 256(R9), Z2
+	VMOVDQU64 384(R9), Z3
+	VMOVDQU64 512(R9), Z4
+	VMOVDQU64 640(R9), Z5
+	VMOVDQU64 768(R9), Z6
+	VMOVDQU64 896(R9), Z7
+
+	SHA512_ALL128()
+
+	VPADDQ 0(R9), Z0, Z16
+	VPADDQ 128(R9), Z1, Z17
+	VPADDQ 256(R9), Z2, Z18
+	VPADDQ 384(R9), Z3, Z19
+	VPADDQ 512(R9), Z4, Z20
+	VPADDQ 640(R9), Z5, Z21
+	VPADDQ 768(R9), Z6, Z22
+	VPADDQ 896(R9), Z7, Z23
+
+	// acc ^= u ; store u and acc
+	VPXORQ 0(R11), Z16, Z0
+	VPXORQ 128(R11), Z17, Z1
+	VPXORQ 256(R11), Z18, Z2
+	VPXORQ 384(R11), Z19, Z3
+	VPXORQ 512(R11), Z20, Z4
+	VPXORQ 640(R11), Z21, Z5
+	VPXORQ 768(R11), Z22, Z6
+	VPXORQ 896(R11), Z23, Z7
+	VMOVDQU64 Z0, 0(R11)
+	VMOVDQU64 Z1, 128(R11)
+	VMOVDQU64 Z2, 256(R11)
+	VMOVDQU64 Z3, 384(R11)
+	VMOVDQU64 Z4, 512(R11)
+	VMOVDQU64 Z5, 640(R11)
+	VMOVDQU64 Z6, 768(R11)
+	VMOVDQU64 Z7, 896(R11)
+
+	DECQ CX
+	JNZ pbkdf2_sha512_loop
+
+	VMOVDQU64 Z16, 0(R10)
+	VMOVDQU64 Z17, 128(R10)
+	VMOVDQU64 Z18, 256(R10)
+	VMOVDQU64 Z19, 384(R10)
+	VMOVDQU64 Z20, 512(R10)
+	VMOVDQU64 Z21, 640(R10)
+	VMOVDQU64 Z22, 768(R10)
+	VMOVDQU64 Z23, 896(R10)
+
+	ADDQ $64, R8
+	ADDQ $64, R9
+	ADDQ $64, R10
+	ADDQ $64, R11
+	DECQ DX
+	JNZ pbkdf2_sha512_half_loop
+
+pbkdf2_sha512_avx512_done:
+	VZEROUPPER
+	RET

@@ -811,13 +811,19 @@ pbkdf2_sha256_avx2_done:
 	VPRORD $18, w1, Z25; \
 	VPSRLD $3, w1, Z26; \
 	VPTERNLOGD $0x96, Z26, Z25, Z24; \
-	VPRORD $17, w14, Z27; \
-	VPRORD $19, w14, Z28; \
-	VPSRLD $10, w14, Z29; \
-	VPTERNLOGD $0x96, Z29, Z28, Z27; \
+	VPRORD $17, w14, Z25; \
+	VPRORD $19, w14, Z26; \
+	VPSRLD $10, w14, Z27; \
+	VPTERNLOGD $0x96, Z27, Z26, Z25; \
 	VPADDD Z24, w0, w0; \
 	VPADDD w9, w0, w0; \
-	VPADDD Z27, w0, w0
+	VPADDD Z25, w0, w0
+
+// The e->e recurrence is latency-bound, so Σ1 and Ch are summed first and
+// then added to two bases computed off the critical path: base_hi = K+w+h
+// (for new a = base_hi + S + T2) and base_d = base_hi + d (for new e).
+// This keeps the e->e chain at ror/ternlog, add Ch, add base (4 ops) instead
+// of serializing base_hi + Σ1 + Ch + d (5 ops).
 
 #define AVX512_SHA256_ROUND(a, b, c, d, e, f, g, h, koff, w) \
 	VPBROADCASTD koff(R12), Z24; \
@@ -826,12 +832,13 @@ pbkdf2_sha256_avx2_done:
 	VPRORD $6, e, Z25; \
 	VPRORD $11, e, Z26; \
 	VPRORD $25, e, Z27; \
-	VPTERNLOGD $0x96, Z27, Z26, Z25; \
-	VPADDD Z25, Z24, Z24; \
 	VMOVDQA32 e, Z28; \
+	VPTERNLOGD $0x96, Z27, Z26, Z25; \
 	VPTERNLOGD $0xCA, g, f, Z28; \
+	VPADDD Z28, Z25, Z28; \
+	VPADDD Z24, d, Z25; \
 	VPADDD Z28, Z24, Z24; \
-	VPADDD Z24, d, d; \
+	VPADDD Z28, Z25, d; \
 	VPRORD $2, a, Z25; \
 	VPRORD $13, a, Z26; \
 	VPRORD $22, a, Z27; \
@@ -963,6 +970,11 @@ TEXT ·sha256Block16Way(SB), NOSPLIT, $0-16
 	RET
 
 // func pbkdf2SHA256Iter16Way(ipad, opad, u, acc *[8][16]uint32, iters int)
+// Register use: Z0..Z7 state, Z8..Z15 W[0..7] (u kept live across iterations),
+// Z16..Z23 W[8..15], Z24..Z28 round scratch, Z29=768, Z30=0x80000000, Z31=0.
+// ipad/opad are loaded into Z0..Z7 for each compression and added back from
+// memory for feedforward; all 32 zmm registers are busy so they cannot stay
+// resident. Only u is carried between iterations in Z8..Z15.
 TEXT ·pbkdf2SHA256Iter16Way(SB), NOSPLIT, $0-40
 	MOVQ ipad+0(FP), R8
 	MOVQ opad+8(FP), R9
@@ -975,10 +987,10 @@ TEXT ·pbkdf2SHA256Iter16Way(SB), NOSPLIT, $0-40
 
 	LEAQ sha256KTable<>(SB), R12
 	VPBROADCASTD sha256PadMsg2<>+0(SB), Z30  // 0x80000000
+	VPBROADCASTD sha256PadMsg3<>+12(SB), Z29 // 768
 	VPXORD Z31, Z31, Z31                     // 0
 
-pbkdf2_sha256_avx512_loop:
-	// Inner: W[0..7]=u, W[8]=0x80000000, W[9..14]=0, W[15]=768
+	// Preload u into W[0..7] once; kept in Z8..Z15 across iterations.
 	VMOVDQU32 0(R10), Z8
 	VMOVDQU32 64(R10), Z9
 	VMOVDQU32 128(R10), Z10
@@ -987,6 +999,9 @@ pbkdf2_sha256_avx512_loop:
 	VMOVDQU32 320(R10), Z13
 	VMOVDQU32 384(R10), Z14
 	VMOVDQU32 448(R10), Z15
+
+pbkdf2_sha256_avx512_loop:
+	// Inner: W[0..7]=u (already in Z8..Z15), W[8]=0x80000000, W[9..14]=0, W[15]=768
 	VMOVDQA32 Z30, Z16
 	VMOVDQA32 Z31, Z17
 	VMOVDQA32 Z31, Z18
@@ -994,7 +1009,7 @@ pbkdf2_sha256_avx512_loop:
 	VMOVDQA32 Z31, Z20
 	VMOVDQA32 Z31, Z21
 	VMOVDQA32 Z31, Z22
-	VPBROADCASTD sha256PadMsg3<>+12(SB), Z23
+	VMOVDQA32 Z29, Z23
 
 	VMOVDQU32 0(R8), Z0
 	VMOVDQU32 64(R8), Z1
@@ -1016,7 +1031,7 @@ pbkdf2_sha256_avx512_loop:
 	VPADDD 384(R8), Z6, Z14
 	VPADDD 448(R8), Z7, Z15
 
-	// Outer: W[0..7]=inner, W[8]=0x80000000, W[9..14]=0, W[15]=768
+	// Outer: W[0..7]=inner (Z8..Z15), W[8]=0x80000000, W[9..14]=0, W[15]=768
 	VMOVDQA32 Z30, Z16
 	VMOVDQA32 Z31, Z17
 	VMOVDQA32 Z31, Z18
@@ -1024,7 +1039,7 @@ pbkdf2_sha256_avx512_loop:
 	VMOVDQA32 Z31, Z20
 	VMOVDQA32 Z31, Z21
 	VMOVDQA32 Z31, Z22
-	VPBROADCASTD sha256PadMsg3<>+12(SB), Z23
+	VMOVDQA32 Z29, Z23
 
 	VMOVDQU32 0(R9), Z0
 	VMOVDQU32 64(R9), Z1
@@ -1037,44 +1052,47 @@ pbkdf2_sha256_avx512_loop:
 
 	AVX512_SHA256_ALL64()
 
-	VPADDD 0(R9), Z0, Z0
-	VPADDD 64(R9), Z1, Z1
-	VPADDD 128(R9), Z2, Z2
-	VPADDD 192(R9), Z3, Z3
-	VPADDD 256(R9), Z4, Z4
-	VPADDD 320(R9), Z5, Z5
-	VPADDD 384(R9), Z6, Z6
-	VPADDD 448(R9), Z7, Z7
+	// New u lands directly in Z8..Z15 so the next iteration needs no reload.
+	VPADDD 0(R9), Z0, Z8
+	VPADDD 64(R9), Z1, Z9
+	VPADDD 128(R9), Z2, Z10
+	VPADDD 192(R9), Z3, Z11
+	VPADDD 256(R9), Z4, Z12
+	VPADDD 320(R9), Z5, Z13
+	VPADDD 384(R9), Z6, Z14
+	VPADDD 448(R9), Z7, Z15
 
-	VMOVDQU32 Z0, 0(R10)
-	VMOVDQU32 Z1, 64(R10)
-	VMOVDQU32 Z2, 128(R10)
-	VMOVDQU32 Z3, 192(R10)
-	VMOVDQU32 Z4, 256(R10)
-	VMOVDQU32 Z5, 320(R10)
-	VMOVDQU32 Z6, 384(R10)
-	VMOVDQU32 Z7, 448(R10)
+	// acc ^= u (use freed W[8..15] slots as scratch)
+	VPXORD 0(R11), Z8, Z16
+	VPXORD 64(R11), Z9, Z17
+	VPXORD 128(R11), Z10, Z18
+	VPXORD 192(R11), Z11, Z19
+	VPXORD 256(R11), Z12, Z20
+	VPXORD 320(R11), Z13, Z21
+	VPXORD 384(R11), Z14, Z22
+	VPXORD 448(R11), Z15, Z23
 
-	VPXORD 0(R11), Z0, Z0
-	VPXORD 64(R11), Z1, Z1
-	VPXORD 128(R11), Z2, Z2
-	VPXORD 192(R11), Z3, Z3
-	VPXORD 256(R11), Z4, Z4
-	VPXORD 320(R11), Z5, Z5
-	VPXORD 384(R11), Z6, Z6
-	VPXORD 448(R11), Z7, Z7
-
-	VMOVDQU32 Z0, 0(R11)
-	VMOVDQU32 Z1, 64(R11)
-	VMOVDQU32 Z2, 128(R11)
-	VMOVDQU32 Z3, 192(R11)
-	VMOVDQU32 Z4, 256(R11)
-	VMOVDQU32 Z5, 320(R11)
-	VMOVDQU32 Z6, 384(R11)
-	VMOVDQU32 Z7, 448(R11)
+	VMOVDQU32 Z16, 0(R11)
+	VMOVDQU32 Z17, 64(R11)
+	VMOVDQU32 Z18, 128(R11)
+	VMOVDQU32 Z19, 192(R11)
+	VMOVDQU32 Z20, 256(R11)
+	VMOVDQU32 Z21, 320(R11)
+	VMOVDQU32 Z22, 384(R11)
+	VMOVDQU32 Z23, 448(R11)
 
 	DECQ CX
 	JNZ pbkdf2_sha256_avx512_loop
+
+	// Persist final u.
+	VMOVDQU32 Z8, 0(R10)
+	VMOVDQU32 Z9, 64(R10)
+	VMOVDQU32 Z10, 128(R10)
+	VMOVDQU32 Z11, 192(R10)
+	VMOVDQU32 Z12, 256(R10)
+	VMOVDQU32 Z13, 320(R10)
+	VMOVDQU32 Z14, 384(R10)
+	VMOVDQU32 Z15, 448(R10)
 
 pbkdf2_sha256_avx512_done:
 	VZEROUPPER

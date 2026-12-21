@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"os"
+	"unsafe"
 )
 
 var (
@@ -204,7 +205,8 @@ func (r *fastRAR5Archive) testBatchCPU(ctx context.Context, archivePath string, 
 		}
 		cnt := end - base
 		for k := 0; k < cnt; k++ {
-			pwBuf[k] = []byte(candidates[base+k])
+			s := candidates[base+k]
+			pwBuf[k] = unsafe.Slice(unsafe.StringData(s), len(s))
 		}
 		pbkdf2SHA256RAR5Batch(pwBuf[:cnt], r.salt[:], r.iterations, checks[:cnt])
 		for k := 0; k < cnt; k++ {

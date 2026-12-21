@@ -3,10 +3,11 @@ package main
 import "fmt"
 
 type cpuFeatures struct {
-	hasAVX512F bool
-	hasAVX2    bool
-	hasSHANI   bool
-	hasAESNI   bool
+	hasAVX512F  bool
+	hasAVX512VL bool
+	hasAVX2     bool
+	hasSHANI    bool
+	hasAESNI    bool
 }
 
 var detectedCPU = detectCPUFeatures()

@@ -11,7 +11,18 @@ import (
 	"hash/crc32"
 	"os"
 	"unicode/utf16"
+	"unsafe"
 )
+
+// z7PatchEntry describes a contiguous run of 8-byte round counter bytes inside
+// one 4-byte word of a SHA-256 message block template.
+type z7PatchEntry struct {
+	dstOff   uint32 // byte offset of the word vector (lanes × 4 bytes stride) in the tile
+	mask     uint32 // big-endian byte positions occupied by counter bytes
+	roundOff uint32 // unit (round) index inside the tile
+	kShift   uint32 // bit shift selecting the first counter byte
+	jShift   uint32 // bit shift placing it at the first word byte position
+}
 
 var sevenZipSignature = [6]byte{'7', 'z', 0xBC, 0xAF, 0x27, 0x1C}
 
@@ -831,117 +842,21 @@ func derive7zKeySingle(salt, pwUTF16 []byte, numCyclesPower uint8) [32]byte {
 
 // derive7zKeyBatch16AVX512 computes 16 keys of identical UTF-16LE byte length simultaneously using AVX-512F.
 func derive7zKeyBatch16AVX512(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outKeys [][32]byte) {
-	n := len(pwUTF16s)
-	if numCyclesPower == 63 {
-		for lane := 0; lane < n; lane++ {
-			outKeys[lane] = derive7zKeySingle(salt, pwUTF16s[lane], numCyclesPower)
-		}
-		return
-	}
-
-	pwLen := len(pwUTF16s[0])
-	baseLen := len(salt) + pwLen
-	unitLen := baseLen + 8
-	numRounds := uint64(1) << numCyclesPower
-	totalBytes := uint64(unitLen) * numRounds
-
-	var state [8][16]uint32
-	for k := 0; k < 8; k++ {
-		for lane := 0; lane < 16; lane++ {
-			state[k][lane] = sha256InitState[k]
-		}
-	}
-
-	// Base bytes per lane
-	var base [16][]byte
-	for lane := 0; lane < n; lane++ {
-		b := make([]byte, baseLen)
-		copy(b, salt)
-		copy(b[len(salt):], pwUTF16s[lane])
-		base[lane] = b
-	}
-	for lane := n; lane < 16; lane++ {
-		base[lane] = base[0]
-	}
-
-	var blockBytes [16][64]byte
-	var w16 [16][16]uint32
-	pos := 0
-
-	flushBlock := func() {
-		for wi := 0; wi < 16; wi++ {
-			off := wi * 4
-			for lane := 0; lane < 16; lane++ {
-				w16[wi][lane] = binary.BigEndian.Uint32(blockBytes[lane][off:])
-			}
-		}
-		sha256Block16Way(&state, &w16)
-		pos = 0
-	}
-
-	var cnt [8]byte
-	for round := uint64(0); round < numRounds; round++ {
-		// Feed baseLen bytes per lane
-		bOff := 0
-		for bOff < baseLen {
-			take := 64 - pos
-			if take > baseLen-bOff {
-				take = baseLen - bOff
-			}
-			for lane := 0; lane < 16; lane++ {
-				copy(blockBytes[lane][pos:pos+take], base[lane][bOff:bOff+take])
-			}
-			pos += take
-			bOff += take
-			if pos == 64 {
-				flushBlock()
-			}
-		}
-		// Feed 8-byte counter (identical across all 16 lanes!)
-		binary.LittleEndian.PutUint64(cnt[:], round)
-		cOff := 0
-		for cOff < 8 {
-			take := 64 - pos
-			if take > 8-cOff {
-				take = 8 - cOff
-			}
-			for lane := 0; lane < 16; lane++ {
-				copy(blockBytes[lane][pos:pos+take], cnt[cOff:cOff+take])
-			}
-			pos += take
-			cOff += take
-			if pos == 64 {
-				flushBlock()
-			}
-		}
-	}
-
-	// Pad final block(s)
-	for lane := 0; lane < 16; lane++ {
-		blockBytes[lane][pos] = 0x80
-	}
-	pos++
-	if pos > 56 {
-		for lane := 0; lane < 16; lane++ {
-			clear(blockBytes[lane][pos:])
-		}
-		flushBlock()
-	}
-	for lane := 0; lane < 16; lane++ {
-		clear(blockBytes[lane][pos:56])
-		binary.BigEndian.PutUint64(blockBytes[lane][56:64], totalBytes*8)
-	}
-	flushBlock()
-
-	for lane := 0; lane < n; lane++ {
-		for k := 0; k < 8; k++ {
-			binary.BigEndian.PutUint32(outKeys[lane][k*4:], state[k][lane])
-		}
-	}
+	derive7zKeyBatch(salt, pwUTF16s, numCyclesPower, outKeys, 16)
 }
 
 // derive7zKeyBatch8AVX2 computes 8 keys of identical UTF-16LE byte length simultaneously using AVX2.
 func derive7zKeyBatch8AVX2(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outKeys [][32]byte) {
+	derive7zKeyBatch(salt, pwUTF16s, numCyclesPower, outKeys, 8)
+}
+
+// derive7zKeyBatch computes one 7z SHA-256 KDF key per lane for passwords of identical UTF-16LE
+// byte length, using the 16-lane AVX-512F kernel (lanes == 16) or the 8-lane AVX2 kernel (lanes == 8).
+// Because all lanes share the same base length, the SHA-256 message stream for every lane has
+// identical base/counter byte layout. A per-call template tile holds the base bytes of all lanes
+// in the block kernel's word-major layout; each tile is reused for whole rounds and only its
+// counter-byte lanes are patched with a single broadcast per contiguous run.
+func derive7zKeyBatch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outKeys [][32]byte, lanes int) {
 	n := len(pwUTF16s)
 	if numCyclesPower == 63 {
 		for lane := 0; lane < n; lane++ {
@@ -956,94 +871,198 @@ func derive7zKeyBatch8AVX2(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8,
 	numRounds := uint64(1) << numCyclesPower
 	totalBytes := uint64(unitLen) * numRounds
 
-	var state [8][8]uint32
+	var state [8 * 16]uint32
 	for k := 0; k < 8; k++ {
-		for lane := 0; lane < 8; lane++ {
-			state[k][lane] = sha256InitState[k]
+		for lane := 0; lane < lanes; lane++ {
+			state[k*lanes+lane] = sha256InitState[k]
 		}
 	}
 
-	var base [8][]byte
-	for lane := 0; lane < n; lane++ {
-		b := make([]byte, baseLen)
-		copy(b, salt)
-		copy(b[len(salt):], pwUTF16s[lane])
-		base[lane] = b
+	// Tile size: a multiple of both unitLen and 64 bytes, targeting ~1KB of stream
+	// bytes when the minimal alignment allows it.
+	tileRoundsPer := 64 / gcdInt(unitLen, 64)
+	minTileBytes := unitLen * tileRoundsPer
+	reps := 1
+	if minTileBytes <= 1024 {
+		reps = 1024 / minTileBytes
 	}
-	for lane := n; lane < 8; lane++ {
-		base[lane] = base[0]
+	tileRounds := tileRoundsPer * reps
+	tileBytes := tileRounds * unitLen
+	tileBlocks := tileBytes / 64
+	tileWords := tileBlocks * 16
+
+	var tileStack [4096]uint32
+	var tile []uint32
+	if tileWords*lanes <= len(tileStack) {
+		tile = tileStack[:tileWords*lanes]
+	} else {
+		tile = make([]uint32, tileWords*lanes)
 	}
 
-	var blockBytes [8][64]byte
-	var w8 [16][8]uint32
-	pos := 0
-
-	flushBlock := func() {
-		for wi := 0; wi < 16; wi++ {
-			off := wi * 4
-			for lane := 0; lane < 8; lane++ {
-				w8[wi][lane] = binary.BigEndian.Uint32(blockBytes[lane][off:])
-			}
-		}
-		sha256Block8Way(&state, &w8)
-		pos = 0
+	var planStack [512]z7PatchEntry
+	var plan []z7PatchEntry
+	if tileBlocks <= 16 {
+		plan = planStack[:0]
+	} else {
+		plan = make([]z7PatchEntry, 0, tileBlocks*2*lanes)
 	}
 
-	var cnt [8]byte
-	for round := uint64(0); round < numRounds; round++ {
-		bOff := 0
-		for bOff < baseLen {
-			take := 64 - pos
-			if take > baseLen-bOff {
-				take = baseLen - bOff
-			}
-			for lane := 0; lane < 8; lane++ {
-				copy(blockBytes[lane][pos:pos+take], base[lane][bOff:bOff+take])
-			}
-			pos += take
-			bOff += take
-			if pos == 64 {
-				flushBlock()
+	// Build the base-byte template and the counter patch plan once per call.
+	pw0 := pwUTF16s[0]
+	off := 0
+	roundIdx := uint32(0)
+	for w := 0; w < tileWords; w++ {
+		var bOff [4]int
+		var bUnit [4]uint32
+		for j := 0; j < 4; j++ {
+			bOff[j] = off
+			bUnit[j] = roundIdx
+			off++
+			if off == unitLen {
+				off = 0
+				roundIdx++
 			}
 		}
-		binary.LittleEndian.PutUint64(cnt[:], round)
-		cOff := 0
-		for cOff < 8 {
-			take := 64 - pos
-			if take > 8-cOff {
-				take = 8 - cOff
+		// Base bytes for all lanes (counter bytes stay zero in the template).
+		for lane := 0; lane < lanes; lane++ {
+			p := pw0
+			if lane < n {
+				p = pwUTF16s[lane]
 			}
-			for lane := 0; lane < 8; lane++ {
-				copy(blockBytes[lane][pos:pos+take], cnt[cOff:cOff+take])
+			var word uint32
+			for j := 0; j < 4; j++ {
+				o := bOff[j]
+				if o < baseLen {
+					var b byte
+					if o < len(salt) {
+						b = salt[o]
+					} else {
+						b = p[o-len(salt)]
+					}
+					word |= uint32(b) << (24 - 8*uint32(j))
+				}
 			}
-			pos += take
-			cOff += take
-			if pos == 64 {
-				flushBlock()
+			tile[w*lanes+lane] = word
+		}
+		// Counter byte runs within this word.
+		have := false
+		var cur z7PatchEntry
+		for j := 0; j < 4; j++ {
+			o := bOff[j]
+			if o >= baseLen {
+				if !have || cur.roundOff != bUnit[j] {
+					if have {
+						plan = append(plan, cur)
+					}
+					cur = z7PatchEntry{
+						dstOff:   uint32(w * lanes * 4),
+						roundOff: bUnit[j],
+						kShift:   8 * uint32(o-baseLen),
+						jShift:   8 * uint32(j),
+					}
+					have = true
+				}
+				cur.mask |= uint32(0xFF) << (24 - 8*uint32(j))
+			} else if have {
+				plan = append(plan, cur)
+				have = false
 			}
+		}
+		if have {
+			plan = append(plan, cur)
 		}
 	}
 
-	for lane := 0; lane < 8; lane++ {
-		blockBytes[lane][pos] = 0x80
-	}
-	pos++
-	if pos > 56 {
-		for lane := 0; lane < 8; lane++ {
-			clear(blockBytes[lane][pos:])
+	blockStride := 16 * lanes // uint32 words per message block in the tile
+	numTiles := numRounds / uint64(tileRounds)
+	tileRoundsU64 := uint64(tileRounds)
+	for t := uint64(0); t < numTiles; t++ {
+		if lanes == 16 {
+			patch7zTileAVX512(tile, plan, t*tileRoundsU64)
+		} else {
+			patch7zTileAVX2(tile, plan, t*tileRoundsU64)
 		}
-		flushBlock()
+		run7zBlocks(lanes, &state, tile, 0, tileBlocks)
 	}
-	for lane := 0; lane < 8; lane++ {
-		clear(blockBytes[lane][pos:56])
-		binary.BigEndian.PutUint64(blockBytes[lane][56:64], totalBytes*8)
+
+	tailRounds := numRounds - numTiles*tileRoundsU64
+	rem := 0
+	tailFullBlocks := 0
+	if tailRounds > 0 {
+		if lanes == 16 {
+			patch7zTileAVX512(tile, plan, numTiles*tileRoundsU64)
+		} else {
+			patch7zTileAVX2(tile, plan, numTiles*tileRoundsU64)
+		}
+		tailBytes := int(tailRounds) * unitLen
+		tailFullBlocks = tailBytes / 64
+		rem = tailBytes % 64
+		run7zBlocks(lanes, &state, tile, 0, tailFullBlocks)
 	}
-	flushBlock()
+
+	// Build the final padded block(s) from the (at most) 64 trailing stream bytes.
+	var fin [2 * 16 * 16]uint32
+	padWord := rem / 4
+	partial := rem % 4
+	if rem > 0 {
+		tileOff := tailFullBlocks * blockStride
+		copy(fin[:padWord*lanes], tile[tileOff:tileOff+padWord*lanes])
+		if partial > 0 {
+			mask := ^uint32(0) << (32 - 8*uint32(partial))
+			for lane := 0; lane < lanes; lane++ {
+				fin[padWord*lanes+lane] = tile[tileOff+padWord*lanes+lane] & mask
+			}
+		}
+	}
+	padBit := uint32(0x80) << (24 - 8*uint32(partial))
+	for lane := 0; lane < lanes; lane++ {
+		fin[padWord*lanes+lane] |= padBit
+	}
+	bitLen := totalBytes * 8
+	hi := uint32(bitLen >> 32)
+	lo := uint32(bitLen)
+	bitBase := 0
+	if rem >= 56 {
+		bitBase = 16 * lanes
+	}
+	for lane := 0; lane < lanes; lane++ {
+		fin[bitBase+14*lanes+lane] = hi
+		fin[bitBase+15*lanes+lane] = lo
+	}
+	if lanes == 16 {
+		st := (*[8][16]uint32)(unsafe.Pointer(&state[0]))
+		sha256Block16Way(st, (*[16][16]uint32)(unsafe.Pointer(&fin[0])))
+		if rem >= 56 {
+			sha256Block16Way(st, (*[16][16]uint32)(unsafe.Pointer(&fin[16*lanes])))
+		}
+	} else {
+		st := (*[8][8]uint32)(unsafe.Pointer(&state[0]))
+		sha256Block8Way(st, (*[16][8]uint32)(unsafe.Pointer(&fin[0])))
+		if rem >= 56 {
+			sha256Block8Way(st, (*[16][8]uint32)(unsafe.Pointer(&fin[16*lanes])))
+		}
+	}
 
 	for lane := 0; lane < n; lane++ {
 		for k := 0; k < 8; k++ {
-			binary.BigEndian.PutUint32(outKeys[lane][k*4:], state[k][lane])
+			binary.BigEndian.PutUint32(outKeys[lane][k*4:], state[k*lanes+lane])
 		}
+	}
+}
+
+// run7zBlocks compresses count message blocks from the word-major tile into state.
+func run7zBlocks(lanes int, state *[8 * 16]uint32, tile []uint32, first, count int) {
+	blockStride := 16 * lanes
+	if lanes == 16 {
+		st := (*[8][16]uint32)(unsafe.Pointer(state))
+		for b := first; b < first+count; b++ {
+			sha256Block16Way(st, (*[16][16]uint32)(unsafe.Pointer(&tile[b*blockStride])))
+		}
+		return
+	}
+	st := (*[8][8]uint32)(unsafe.Pointer(state))
+	for b := first; b < first+count; b++ {
+		sha256Block8Way(st, (*[16][8]uint32)(unsafe.Pointer(&tile[b*blockStride])))
 	}
 }
 
