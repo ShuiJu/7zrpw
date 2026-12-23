@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"hash/crc32"
 	"os"
+	"sort"
+	"sync"
+	"sync/atomic"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -840,25 +843,43 @@ func derive7zKeySingle(salt, pwUTF16 []byte, numCyclesPower uint8) [32]byte {
 	return key
 }
 
+// z7WorkerScratch holds per-worker reusable buffers for derive7zKeyBatchWithScratch
+// and planned SIMD task execution, eliminating per-batch heap allocations.
+type z7WorkerScratch struct {
+	tile []uint32
+	plan []z7PatchEntry
+	keys [][32]byte
+	pws  [][]byte
+}
+
 // derive7zKeyBatch16AVX512 computes 16 keys of identical UTF-16LE byte length simultaneously using AVX-512F.
 func derive7zKeyBatch16AVX512(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outKeys [][32]byte) {
-	derive7zKeyBatch(salt, pwUTF16s, numCyclesPower, outKeys, 16)
+	derive7zKeyBatchWithScratch(salt, pwUTF16s, numCyclesPower, outKeys, 16, nil)
 }
 
 // derive7zKeyBatch8AVX2 computes 8 keys of identical UTF-16LE byte length simultaneously using AVX2.
 func derive7zKeyBatch8AVX2(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outKeys [][32]byte) {
-	derive7zKeyBatch(salt, pwUTF16s, numCyclesPower, outKeys, 8)
+	derive7zKeyBatchWithScratch(salt, pwUTF16s, numCyclesPower, outKeys, 8, nil)
 }
 
 // derive7zKeyBatch computes one 7z SHA-256 KDF key per lane for passwords of identical UTF-16LE
 // byte length, using the 16-lane AVX-512F kernel (lanes == 16) or the 8-lane AVX2 kernel (lanes == 8).
+func derive7zKeyBatch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outKeys [][32]byte, lanes int) {
+	derive7zKeyBatchWithScratch(salt, pwUTF16s, numCyclesPower, outKeys, lanes, nil)
+}
+
+// derive7zKeyBatchWithScratch is the scratch-reusing implementation of derive7zKeyBatch.
 // Because all lanes share the same base length, the SHA-256 message stream for every lane has
 // identical base/counter byte layout. A per-call template tile holds the base bytes of all lanes
 // in the block kernel's word-major layout; each tile is reused for whole rounds and only its
-// counter-byte lanes are patched with a single broadcast per contiguous run.
-func derive7zKeyBatch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outKeys [][32]byte, lanes int) {
+// active counter-byte lanes (kShift < numCyclesPower) are patched with a single broadcast per
+// contiguous run.
+func derive7zKeyBatchWithScratch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outKeys [][32]byte, lanes int, scratch *z7WorkerScratch) {
 	n := len(pwUTF16s)
-	if numCyclesPower == 63 {
+	if n == 0 {
+		return
+	}
+	if numCyclesPower == 63 || len(salt)+len(pwUTF16s[0])+8 > 512 {
 		for lane := 0; lane < n; lane++ {
 			outKeys[lane] = derive7zKeySingle(salt, pwUTF16s[lane], numCyclesPower)
 		}
@@ -868,15 +889,6 @@ func derive7zKeyBatch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outK
 	pwLen := len(pwUTF16s[0])
 	baseLen := len(salt) + pwLen
 	unitLen := baseLen + 8
-	numRounds := uint64(1) << numCyclesPower
-	totalBytes := uint64(unitLen) * numRounds
-
-	var state [8 * 16]uint32
-	for k := 0; k < 8; k++ {
-		for lane := 0; lane < lanes; lane++ {
-			state[k*lanes+lane] = sha256InitState[k]
-		}
-	}
 
 	// Tile size: a multiple of both unitLen and 64 bytes, targeting ~1KB of stream
 	// bytes when the minimal alignment allows it.
@@ -890,13 +902,24 @@ func derive7zKeyBatch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outK
 	tileBytes := tileRounds * unitLen
 	tileBlocks := tileBytes / 64
 	tileWords := tileBlocks * 16
+	needTile := tileWords * lanes
+
+	if scratch != nil {
+		if cap(scratch.tile) < needTile {
+			scratch.tile = make([]uint32, needTile)
+		}
+		tile := scratch.tile[:needTile]
+		plan := scratch.plan[:0]
+		scratch.plan = derive7zKeyBatchCore(salt, pwUTF16s, numCyclesPower, outKeys, lanes, tile, plan, tileRounds, tileBlocks, tileWords)
+		return
+	}
 
 	var tileStack [4096]uint32
 	var tile []uint32
-	if tileWords*lanes <= len(tileStack) {
-		tile = tileStack[:tileWords*lanes]
+	if needTile <= len(tileStack) {
+		tile = tileStack[:needTile]
 	} else {
-		tile = make([]uint32, tileWords*lanes)
+		tile = make([]uint32, needTile)
 	}
 
 	var planStack [512]z7PatchEntry
@@ -904,13 +927,32 @@ func derive7zKeyBatch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outK
 	if tileBlocks <= 16 {
 		plan = planStack[:0]
 	} else {
-		plan = make([]z7PatchEntry, 0, tileBlocks*2*lanes)
+		plan = make([]z7PatchEntry, 0, tileRounds*3)
+	}
+
+	_ = derive7zKeyBatchCore(salt, pwUTF16s, numCyclesPower, outKeys, lanes, tile, plan, tileRounds, tileBlocks, tileWords)
+}
+
+func derive7zKeyBatchCore(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outKeys [][32]byte, lanes int, tile []uint32, plan []z7PatchEntry, tileRounds, tileBlocks, tileWords int) []z7PatchEntry {
+	n := len(pwUTF16s)
+	pwLen := len(pwUTF16s[0])
+	baseLen := len(salt) + pwLen
+	unitLen := baseLen + 8
+	numRounds := uint64(1) << numCyclesPower
+	totalBytes := uint64(unitLen) * numRounds
+
+	var state [8 * 16]uint32
+	for k := 0; k < 8; k++ {
+		for lane := 0; lane < lanes; lane++ {
+			state[k*lanes+lane] = sha256InitState[k]
+		}
 	}
 
 	// Build the base-byte template and the counter patch plan once per call.
 	pw0 := pwUTF16s[0]
 	off := 0
 	roundIdx := uint32(0)
+	cyclesPow := uint32(numCyclesPower)
 	for w := 0; w < tileWords; w++ {
 		var bOff [4]int
 		var bUnit [4]uint32
@@ -944,12 +986,13 @@ func derive7zKeyBatch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outK
 			}
 			tile[w*lanes+lane] = word
 		}
-		// Counter byte runs within this word.
+		// Counter byte runs within this word. Skip high counter bytes whose bit offset
+		// is >= numCyclesPower because they remain identically 0 for all rounds.
 		have := false
 		var cur z7PatchEntry
 		for j := 0; j < 4; j++ {
 			o := bOff[j]
-			if o >= baseLen {
+			if o >= baseLen && uint32(o-baseLen)*8 < cyclesPow {
 				if !have || cur.roundOff != bUnit[j] {
 					if have {
 						plan = append(plan, cur)
@@ -976,13 +1019,16 @@ func derive7zKeyBatch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outK
 	blockStride := 16 * lanes // uint32 words per message block in the tile
 	numTiles := numRounds / uint64(tileRounds)
 	tileRoundsU64 := uint64(tileRounds)
-	for t := uint64(0); t < numTiles; t++ {
-		if lanes == 16 {
+	if lanes == 16 {
+		for t := uint64(0); t < numTiles; t++ {
 			patch7zTileAVX512(tile, plan, t*tileRoundsU64)
-		} else {
-			patch7zTileAVX2(tile, plan, t*tileRoundsU64)
+			run7zBlocks(16, &state, tile, 0, tileBlocks)
 		}
-		run7zBlocks(lanes, &state, tile, 0, tileBlocks)
+	} else {
+		for t := uint64(0); t < numTiles; t++ {
+			patch7zTileAVX2(tile, plan, t*tileRoundsU64)
+			run7zBlocks(8, &state, tile, 0, tileBlocks)
+		}
 	}
 
 	tailRounds := numRounds - numTiles*tileRoundsU64
@@ -1048,6 +1094,7 @@ func derive7zKeyBatch(salt []byte, pwUTF16s [][]byte, numCyclesPower uint8, outK
 			binary.BigEndian.PutUint32(outKeys[lane][k*4:], state[k*lanes+lane])
 		}
 	}
+	return plan
 }
 
 // run7zBlocks compresses count message blocks from the word-major tile into state.
@@ -1457,4 +1504,439 @@ func (z *fast7zArchive) testBatchSIMD(ctx context.Context, archivePath string, i
 		}
 	}
 	return -1, false
+}
+
+const z7PlannerWindowSize = 65536
+
+type z7TaskKind uint8
+
+const (
+	z7TaskSIMD z7TaskKind = iota
+	z7TaskPair
+	z7TaskSingle
+)
+
+type z7PWEntry struct {
+	origIdx int
+	start   int
+	end     int
+}
+
+type z7Task struct {
+	kind       z7TaskKind
+	realCount  uint8
+	minOrigIdx int
+	entryOff   int
+}
+
+type z7WindowPlan struct {
+	arena       []byte
+	tasks       []z7Task
+	taskEntries []z7PWEntry
+}
+
+type z7TailCarry struct {
+	valid   bool
+	origIdx int
+	pw      string
+}
+
+func z7PadMinThreshold(lanes int) int {
+	switch lanes {
+	case 16:
+		return 9
+	case 8:
+		return 4
+	default:
+		return lanes
+	}
+}
+
+// plan7zWindow encodes candidates[winStart:winEnd] once into a contiguous UTF-16LE arena,
+// buckets them by UTF-16LE byte length while preserving ascending origIdx inside each bucket,
+// emits full SIMD tasks sorted by minOrigIdx, pads medium tails (rem >= 9 for 16-way, rem >= 4 for 8-way),
+// and pairs small tails across lengths (sorted by UTF-16LE length) so at most 1 entry falls back to single.
+// If flushTail is false, an odd trailing entry is returned in nextCarry for the following window.
+func plan7zWindow(candidates []string, winStart, winEnd, saltLen, lanes int, carry z7TailCarry, flushTail bool) (z7WindowPlan, z7TailCarry) {
+	count := winEnd - winStart
+	var plan z7WindowPlan
+	if count <= 0 && !carry.valid {
+		return plan, z7TailCarry{}
+	}
+
+	plan.arena = make([]byte, 0, max(0, count)*16)
+	plan.taskEntries = make([]z7PWEntry, 0, count+1)
+
+	var emptyTask *z7Task
+	i := winStart
+	if winStart == 0 && winEnd > 0 && candidates[0] == "" {
+		entryOff := len(plan.taskEntries)
+		plan.taskEntries = append(plan.taskEntries, z7PWEntry{origIdx: 0, start: 0, end: 0})
+		t := z7Task{
+			kind:       z7TaskSingle,
+			realCount:  1,
+			minOrigIdx: 0,
+			entryOff:   entryOff,
+		}
+		emptyTask = &t
+		i = 1
+	}
+
+	maxPWLen := 512 - saltLen - 8
+	if maxPWLen < 0 {
+		maxPWLen = 0
+	}
+	buckets := make([][]z7PWEntry, maxPWLen+1)
+	maxSeenLen := -1
+	var oversize []z7PWEntry
+
+	for ; i < winEnd; i++ {
+		start := len(plan.arena)
+		plan.arena = appendUTF16LE(candidates[i], plan.arena)
+		end := len(plan.arena)
+		pwLen := end - start
+		entry := z7PWEntry{origIdx: i, start: start, end: end}
+		if pwLen > maxPWLen {
+			oversize = append(oversize, entry)
+			continue
+		}
+		buckets[pwLen] = append(buckets[pwLen], entry)
+		if pwLen > maxSeenLen {
+			maxSeenLen = pwLen
+		}
+	}
+
+	padMin := z7PadMinThreshold(lanes)
+	var fullTasks []z7Task
+	var paddedTasks []z7Task
+	var tailPool []z7PWEntry
+
+	if carry.valid {
+		start := len(plan.arena)
+		plan.arena = appendUTF16LE(carry.pw, plan.arena)
+		end := len(plan.arena)
+		entry := z7PWEntry{origIdx: carry.origIdx, start: start, end: end}
+		if end-start > maxPWLen {
+			oversize = append(oversize, entry)
+		} else {
+			tailPool = append(tailPool, entry)
+		}
+	}
+
+	for pwLen := 0; pwLen <= maxSeenLen; pwLen++ {
+		group := buckets[pwLen]
+		if len(group) == 0 {
+			continue
+		}
+		pos := 0
+		for len(group)-pos >= lanes {
+			entryOff := len(plan.taskEntries)
+			plan.taskEntries = append(plan.taskEntries, group[pos:pos+lanes]...)
+			fullTasks = append(fullTasks, z7Task{
+				kind:       z7TaskSIMD,
+				realCount:  uint8(lanes),
+				minOrigIdx: group[pos].origIdx,
+				entryOff:   entryOff,
+			})
+			pos += lanes
+		}
+		rem := len(group) - pos
+		if rem >= padMin {
+			entryOff := len(plan.taskEntries)
+			plan.taskEntries = append(plan.taskEntries, group[pos:]...)
+			paddedTasks = append(paddedTasks, z7Task{
+				kind:       z7TaskSIMD,
+				realCount:  uint8(rem),
+				minOrigIdx: group[pos].origIdx,
+				entryOff:   entryOff,
+			})
+		} else if rem > 0 {
+			tailPool = append(tailPool, group[pos:]...)
+		}
+	}
+
+	sort.Slice(fullTasks, func(a, b int) bool {
+		return fullTasks[a].minOrigIdx < fullTasks[b].minOrigIdx
+	})
+	sort.Slice(paddedTasks, func(a, b int) bool {
+		return paddedTasks[a].minOrigIdx < paddedTasks[b].minOrigIdx
+	})
+	sort.Slice(tailPool, func(a, b int) bool {
+		la := tailPool[a].end - tailPool[a].start
+		lb := tailPool[b].end - tailPool[b].start
+		if la != lb {
+			return la < lb
+		}
+		return tailPool[a].origIdx < tailPool[b].origIdx
+	})
+
+	totalTasks := len(fullTasks) + len(paddedTasks) + len(tailPool)/2 + len(oversize) + 2
+	plan.tasks = make([]z7Task, 0, totalTasks)
+	if emptyTask != nil {
+		plan.tasks = append(plan.tasks, *emptyTask)
+	}
+	plan.tasks = append(plan.tasks, fullTasks...)
+	plan.tasks = append(plan.tasks, paddedTasks...)
+
+	var nextCarry z7TailCarry
+	ti := 0
+	for ; ti+1 < len(tailPool); ti += 2 {
+		entryOff := len(plan.taskEntries)
+		plan.taskEntries = append(plan.taskEntries, tailPool[ti], tailPool[ti+1])
+		minIdx := tailPool[ti].origIdx
+		if tailPool[ti+1].origIdx < minIdx {
+			minIdx = tailPool[ti+1].origIdx
+		}
+		plan.tasks = append(plan.tasks, z7Task{
+			kind:       z7TaskPair,
+			realCount:  2,
+			minOrigIdx: minIdx,
+			entryOff:   entryOff,
+		})
+	}
+	if ti < len(tailPool) {
+		last := tailPool[ti]
+		if flushTail {
+			entryOff := len(plan.taskEntries)
+			plan.taskEntries = append(plan.taskEntries, last)
+			plan.tasks = append(plan.tasks, z7Task{
+				kind:       z7TaskSingle,
+				realCount:  1,
+				minOrigIdx: last.origIdx,
+				entryOff:   entryOff,
+			})
+		} else {
+			nextCarry = z7TailCarry{
+				valid:   true,
+				origIdx: last.origIdx,
+				pw:      candidates[last.origIdx],
+			}
+		}
+	}
+
+	for _, e := range oversize {
+		entryOff := len(plan.taskEntries)
+		plan.taskEntries = append(plan.taskEntries, e)
+		plan.tasks = append(plan.tasks, z7Task{
+			kind:       z7TaskSingle,
+			realCount:  1,
+			minOrigIdx: e.origIdx,
+			entryOff:   entryOff,
+		})
+	}
+
+	return plan, nextCarry
+}
+
+func (z *fast7zArchive) runPlannedSIMD(ctx context.Context, archivePath string, info archiveEncryptionInfo, candidates []string, workerCount, lanes int, testedCount, lastTestedIdx *atomic.Int64) (int, bool) {
+	total := len(candidates)
+	if total == 0 {
+		return -1, false
+	}
+
+	// Empty password priority contract: test candidates[0] == "" before any parallel work begins.
+	startIdx := 0
+	if candidates[0] == "" {
+		if ctx.Err() != nil {
+			return -1, false
+		}
+		key := derive7zKeySingle(z.salt, nil, z.numCyclesPower)
+		if z.checkCandidateKey(key) && testPassword(ctx, archivePath, "", info) {
+			testedCount.Add(1)
+			lastTestedIdx.Store(0)
+			return 0, true
+		}
+		if ctx.Err() != nil {
+			return -1, false
+		}
+		testedCount.Add(1)
+		lastTestedIdx.Store(0)
+		startIdx = 1
+	}
+
+	if startIdx >= total {
+		return -1, false
+	}
+
+	scratches := make([]z7WorkerScratch, max(1, workerCount))
+	var carry z7TailCarry
+
+	for winStart := startIdx; winStart < total; winStart += z7PlannerWindowSize {
+		if ctx.Err() != nil {
+			return -1, false
+		}
+		winEnd := winStart + z7PlannerWindowSize
+		if winEnd > total {
+			winEnd = total
+		}
+		flushTail := winEnd == total
+		plan, nextCarry := plan7zWindow(candidates, winStart, winEnd, len(z.salt), lanes, carry, flushTail)
+		carry = nextCarry
+		if len(plan.tasks) == 0 {
+			continue
+		}
+
+		workers := workerCount
+		if workers > len(plan.tasks) {
+			workers = len(plan.tasks)
+		}
+		if workers < 1 {
+			workers = 1
+		}
+
+		winCtx, winCancel := context.WithCancel(ctx)
+		var nextTask atomic.Int64
+		var foundIdx atomic.Int64
+		foundIdx.Store(-1)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func(scratch *z7WorkerScratch) {
+				defer wg.Done()
+				for {
+					if winCtx.Err() != nil {
+						return
+					}
+					ti := int(nextTask.Add(1) - 1)
+					if ti >= len(plan.tasks) {
+						return
+					}
+					task := plan.tasks[ti]
+					entries := plan.taskEntries[task.entryOff : task.entryOff+int(task.realCount)]
+					hitOrig := z.execPlannedTask(winCtx, archivePath, info, candidates, &plan, task, entries, lanes, scratch, testedCount, lastTestedIdx)
+					if hitOrig >= 0 {
+						if foundIdx.CompareAndSwap(-1, int64(hitOrig)) {
+							winCancel()
+						}
+						return
+					}
+				}
+			}(&scratches[w])
+		}
+
+		wg.Wait()
+		winCancel()
+
+		if hit := foundIdx.Load(); hit >= 0 {
+			return int(hit), true
+		}
+	}
+
+	return -1, false
+}
+
+func (z *fast7zArchive) execPlannedTask(ctx context.Context, archivePath string, info archiveEncryptionInfo, candidates []string, plan *z7WindowPlan, task z7Task, entries []z7PWEntry, lanes int, scratch *z7WorkerScratch, testedCount, lastTestedIdx *atomic.Int64) int {
+	if ctx.Err() != nil {
+		return -1
+	}
+
+	switch task.kind {
+	case z7TaskSIMD:
+		realCount := int(task.realCount)
+		if cap(scratch.pws) < lanes {
+			scratch.pws = make([][]byte, lanes)
+		} else {
+			scratch.pws = scratch.pws[:lanes]
+		}
+		if cap(scratch.keys) < lanes {
+			scratch.keys = make([][32]byte, lanes)
+		} else {
+			scratch.keys = scratch.keys[:lanes]
+		}
+		pws := scratch.pws
+		keys := scratch.keys
+		first := plan.arena[entries[0].start:entries[0].end]
+		for k := 0; k < realCount; k++ {
+			e := entries[k]
+			pws[k] = plan.arena[e.start:e.end]
+		}
+		for k := realCount; k < lanes; k++ {
+			pws[k] = first
+		}
+		derive7zKeyBatchWithScratch(z.salt, pws, z.numCyclesPower, keys, lanes, scratch)
+		// Only verify real lanes [0, realCount); never verify padded copies.
+		for k := 0; k < realCount; k++ {
+			if ctx.Err() != nil {
+				return -1
+			}
+			if z.checkCandidateKey(keys[k]) {
+				orig := entries[k].origIdx
+				if testPassword(ctx, archivePath, candidates[orig], info) {
+					testedCount.Add(int64(k + 1))
+					lastTestedIdx.Store(int64(orig))
+					return orig
+				}
+			}
+		}
+		if ctx.Err() != nil {
+			return -1
+		}
+		testedCount.Add(int64(realCount))
+		lastTestedIdx.Store(int64(entries[realCount-1].origIdx))
+		return -1
+
+	case z7TaskPair:
+		pwA := plan.arena[entries[0].start:entries[0].end]
+		pwB := plan.arena[entries[1].start:entries[1].end]
+		var keyA, keyB [32]byte
+		if detectedCPU.hasSHANI {
+			keyA, keyB = derive7zKeyPairSHANI(z.salt, pwA, pwB, z.numCyclesPower)
+		} else {
+			keyA = derive7zKeySingle(z.salt, pwA, z.numCyclesPower)
+			if ctx.Err() != nil {
+				return -1
+			}
+			keyB = derive7zKeySingle(z.salt, pwB, z.numCyclesPower)
+		}
+		if ctx.Err() != nil {
+			return -1
+		}
+		if z.checkCandidateKey(keyA) {
+			orig := entries[0].origIdx
+			if testPassword(ctx, archivePath, candidates[orig], info) {
+				testedCount.Add(1)
+				lastTestedIdx.Store(int64(orig))
+				return orig
+			}
+		}
+		if ctx.Err() != nil {
+			return -1
+		}
+		if z.checkCandidateKey(keyB) {
+			orig := entries[1].origIdx
+			if testPassword(ctx, archivePath, candidates[orig], info) {
+				testedCount.Add(2)
+				lastTestedIdx.Store(int64(orig))
+				return orig
+			}
+		}
+		if ctx.Err() != nil {
+			return -1
+		}
+		testedCount.Add(2)
+		lastTestedIdx.Store(int64(entries[1].origIdx))
+		return -1
+
+	default:
+		pw := plan.arena[entries[0].start:entries[0].end]
+		key := derive7zKeySingle(z.salt, pw, z.numCyclesPower)
+		if ctx.Err() != nil {
+			return -1
+		}
+		if z.checkCandidateKey(key) {
+			orig := entries[0].origIdx
+			if testPassword(ctx, archivePath, candidates[orig], info) {
+				testedCount.Add(1)
+				lastTestedIdx.Store(int64(orig))
+				return orig
+			}
+		}
+		if ctx.Err() != nil {
+			return -1
+		}
+		testedCount.Add(1)
+		lastTestedIdx.Store(int64(entries[0].origIdx))
+		return -1
+	}
 }

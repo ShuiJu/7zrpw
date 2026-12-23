@@ -159,9 +159,10 @@ func testPassword(parent context.Context, archivePath, password string, info arc
 
 // nativeFastEngine encapsulates a native, zero-subprocess archive password verifier.
 type nativeFastEngine struct {
-	name      string
-	batchSize int
-	testBatch func(ctx context.Context, archivePath string, info archiveEncryptionInfo, candidates []string, scratch *[]byte) (int, bool)
+	name       string
+	batchSize  int
+	testBatch  func(ctx context.Context, archivePath string, info archiveEncryptionInfo, candidates []string, scratch *[]byte) (int, bool)
+	runPlanned func(ctx context.Context, archivePath string, info archiveEncryptionInfo, candidates []string, workerCount int, testedCount *atomic.Int64, lastTestedIdx *atomic.Int64) (int, bool)
 }
 
 func openNativeFastEngine(archivePath string) *nativeFastEngine {
@@ -184,6 +185,16 @@ func openNativeFastEngine(archivePath string) *nativeFastEngine {
 			if detectedCPU.hasSHANI && !detectedCPU.hasAVX512F {
 				backend = "SHA-NI 2-way"
 			}
+			var runPlanned func(context.Context, string, archiveEncryptionInfo, []string, int, *atomic.Int64, *atomic.Int64) (int, bool)
+			if detectedCPU.hasAVX512F {
+				runPlanned = func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, workers int, testedCount, lastTestedIdx *atomic.Int64) (int, bool) {
+					return f7.runPlannedSIMD(ctx, path, info, cands, workers, 16, testedCount, lastTestedIdx)
+				}
+			} else if !detectedCPU.hasSHANI && detectedCPU.hasAVX2 {
+				runPlanned = func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, workers int, testedCount, lastTestedIdx *atomic.Int64) (int, bool) {
+					return f7.runPlannedSIMD(ctx, path, info, cands, workers, 8, testedCount, lastTestedIdx)
+				}
+			}
 			batch := 32
 			return &nativeFastEngine{
 				name:      fmt.Sprintf("7z 原生引擎 (%s)", backend),
@@ -191,6 +202,7 @@ func openNativeFastEngine(archivePath string) *nativeFastEngine {
 				testBatch: func(ctx context.Context, path string, info archiveEncryptionInfo, cands []string, _ *[]byte) (int, bool) {
 					return f7.testBatchCPU(ctx, path, info, cands)
 				},
+				runPlanned: runPlanned,
 			}
 		}
 	}
@@ -314,67 +326,82 @@ func crackArchiveWithWorkers(archivePath string, passwords []string, info archiv
 	lastTestedIdx.Store(-1)
 
 	foundCh := make(chan string, 1)
+	doneCh := make(chan struct{})
 
-	var wg sync.WaitGroup
-	for w := 0; w < workerCount; w++ {
-		wg.Add(1)
+	if engine != nil && engine.runPlanned != nil {
 		go func() {
-			defer wg.Done()
-			var scratch []byte
-			for {
-				if ctx.Err() != nil {
-					return
+			defer close(doneCh)
+			if hitIdx, ok := engine.runPlanned(ctx, archivePath, info, candidates, workerCount, &testedCount, &lastTestedIdx); ok {
+				if hitIdx >= 0 && hitIdx < total {
+					select {
+					case foundCh <- candidates[hitIdx]:
+					default:
+					}
 				}
-				start := int(nextIdx.Add(int64(batchSize)) - int64(batchSize))
-				if start >= total {
-					return
-				}
-				end := start + batchSize
-				if end > total {
-					end = total
-				}
-				chunk := candidates[start:end]
-
-				if engine != nil {
-					if relIdx, ok := engine.testBatch(ctx, archivePath, info, chunk, &scratch); ok {
-						testedCount.Add(int64(relIdx + 1))
-						lastTestedIdx.Store(int64(start + relIdx))
-						select {
-						case foundCh <- chunk[relIdx]:
-						default:
-						}
-						cancel()
+				cancel()
+			}
+		}()
+	} else {
+		var wg sync.WaitGroup
+		for w := 0; w < workerCount; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var scratch []byte
+				for {
+					if ctx.Err() != nil {
 						return
 					}
-					testedCount.Add(int64(len(chunk)))
-					lastTestedIdx.Store(int64(end - 1))
-				} else {
-					for i, pw := range chunk {
-						if ctx.Err() != nil {
-							return
-						}
-						ok := testPassword(ctx, archivePath, pw, info)
-						testedCount.Add(1)
-						lastTestedIdx.Store(int64(start + i))
-						if ok {
+					start := int(nextIdx.Add(int64(batchSize)) - int64(batchSize))
+					if start >= total {
+						return
+					}
+					end := start + batchSize
+					if end > total {
+						end = total
+					}
+					chunk := candidates[start:end]
+
+					if engine != nil {
+						if relIdx, ok := engine.testBatch(ctx, archivePath, info, chunk, &scratch); ok {
+							testedCount.Add(int64(relIdx + 1))
+							lastTestedIdx.Store(int64(start + relIdx))
 							select {
-							case foundCh <- pw:
+							case foundCh <- chunk[relIdx]:
 							default:
 							}
 							cancel()
 							return
 						}
+						testedCount.Add(int64(len(chunk)))
+						lastTestedIdx.Store(int64(end - 1))
+					} else {
+						for i, pw := range chunk {
+							if ctx.Err() != nil {
+								return
+							}
+							ok := testPassword(ctx, archivePath, pw, info)
+							testedCount.Add(1)
+							lastTestedIdx.Store(int64(start + i))
+							if ok {
+								select {
+								case foundCh <- pw:
+								default:
+								}
+								cancel()
+								return
+							}
+						}
 					}
 				}
-			}
+			}()
+		}
+
+		go func() {
+			wg.Wait()
+			close(doneCh)
 		}()
 	}
-
-	doneCh := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(doneCh)
-	}()
 
 	ticker := time.NewTicker(progressRefreshInterval)
 	defer ticker.Stop()

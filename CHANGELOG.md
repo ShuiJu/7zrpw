@@ -5,6 +5,20 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 并且本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.3.0] - 2026-12-23
+
+### 核心性能突破
+- **7z-AES256 全局/窗口化 UTF-16LE 长度分桶调度器**：解决原有 `batchSize=32` 局部切片分桶导致 AVX-512 16 路满载率仅 `5.48%`、78.57% 密码退化到单路的问题；采用单连续 arena 预编码 + 窗口化分桶（默认 `65536`）并按 `minOrigIdx` 升序派发（保留字典前部早命中与空密码首位契约），满 16 路利用率提升至 **`98.97%`**。
+- **跨长度 2-way SHA-NI 尾部池化**：桶余量 `>=9`（AVX-512）/ `>=4`（AVX2）补齐空 lane 跑满批（仅校验真实 lane），更小余量跨长度汇总两两配对调用 `derive7zKeyPairSHANI`，全字典最多仅 1 条落入单路。
+- **零分配 Scratch 与纯 Go 微优化**：修复 `derive7zKeyBatch` 中 `plan` 切片误乘 `lanes` 的 16× 过量分配；新增 `kShift >= numCyclesPower` 无效高位计数字节剪枝；引入 per-worker `z7WorkerScratch` 复用，实现批量 7z KDF 路径 **`0 B/op, 0 allocs/op`**。
+- **实测端到端提速**（AMD Ryzen 5 9600X 6C/12T，50,507 条字典，pow19）：`test.7z` 从 `29.28s` 降至 **`11.78s`（4,289 密码/秒，提速 2.49×）**，`nohit.7z` 从 `29.64s` 降至 **`12.40s`（4,074 密码/秒，提速 2.39×）**。
+
+### 新增与整合（自 v0.2.0 以来）
+- 新增原生零子进程 SIMD / SHA-NI 密码验证引擎（AVX-512 16 路 / AVX2 8 路 / SHA-NI 2 路），覆盖 7z-AES256、ZIP-AES256、ZIP-ZipCrypto、RAR5/RAR3。
+- 原生支持前置伪装（Polyglot / Prepended ZIP，如图片/视频拼接压缩包）与偏移 ZIP64 归档的识别与零拷贝流式解压。
+- 优化密码本自动去重与命中密码前置、按 CPU 逻辑核数自动扩展并发 worker。
+- 全面更新 `README.md` 与基准数据说明。
+
 ## [v0.1.6.0] - 2026-02-08
 
 ### 修复
